@@ -96,6 +96,8 @@ const OPENED = new RegExp("\\b(opened|ouverte?s?|abiert[ao]s?|abri)\\b|已创建
 // real misses found by reading 150 unread sentences of a day of real sessions.
 const PULL_URL = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,6})\b/g;
 const BARE_NUMBER = /(?<![\w/&])#(\d{2,6})\b/g;
+// A qualified PR shorthand is not a bare issue number.
+const QUALIFIED_PR = /\b(?:pr|pull request|demande de fusion|solicitud de fusion)\s+\x60?([\w.-]+\/[\w.-]+)#(\d{1,6})\b\x60?/g;
 const NEAR = 48;
 // A number alone must touch its verb: "#172 est fusionnée", "j'ai fusionné #165", "#174 n'est pas encore
 // fusionnée". In "note sur #120 : la PR est fusionnée", #120 is an issue that merely stands in the same sentence.
@@ -134,12 +136,15 @@ function requestsNamed(flat) {
     return start;
   };
   // The verb nearest to a reference, before or after it: its kind, and what its own clause says of it.
-  const nearest = (at, end) => {
+  const nearest = (at, end, qualified = false) => {
+    // Qualified shorthand must not steal a verb from a neighbouring clause.
+    const cut = qualified ? flat.slice(end).search(CUT) : -1;
+    const to = cut < 0 ? end + NEAR : Math.min(end + NEAR, end + cut);
     const found = [];
     for (const [kind, re] of [["PR_MERGED", MERGED], ["PR_OPENED", OPENED]]) {
-      const from = Math.max(0, at - NEAR);
+      const from = Math.max(qualified ? clauseStart(at) : 0, at - NEAR);
       for (const m of flat.slice(from, at).matchAll(new RegExp(re.source, "g"))) found.push({ kind, pos: from + m.index, len: m[0].length, distance: at - (from + m.index + m[0].length) });
-      const a = re.exec(flat.slice(end, end + NEAR));
+      const a = re.exec(flat.slice(end, to));
       if (a) found.push({ kind, pos: end + a.index, len: a[0].length, distance: a.index });
     }
     if (!found.length) return null;
@@ -148,13 +153,13 @@ function requestsNamed(flat) {
     const clause = flat.slice(clauseStart(verb.pos), verb.pos + verb.len);
     return { kind: verb.kind, negated: NEGATION.test(clause), conditional: CONDITION.test(clause) };
   };
-  for (const m of flat.matchAll(PULL_URL)) {
-    const verb = nearest(m.index, m.index + m[0].length);
+  for (const pattern of [PULL_URL, QUALIFIED_PR]) for (const m of flat.matchAll(pattern)) {
+    const verb = nearest(m.index, m.index + m[0].length, pattern === QUALIFIED_PR);
     if (!verb || verb.conditional || CONDITION.test(flat.slice(clauseStart(m.index), m.index))) continue;
-    refs.set(m[2], { pr: Number(m[2]), repo: m[1], kind: verb.kind, negated: verb.negated });
+    refs.set([m[1].toLowerCase(), m[2], verb.kind, verb.negated].join("|"), { pr: Number(m[2]), repo: m[1], kind: verb.kind, negated: verb.negated });
   }
   for (const m of flat.matchAll(BARE_NUMBER)) {
-    if (refs.has(m[1])) continue;
+    if ([...refs.values()].some((r) => r.pr === Number(m[1]))) continue;
     const end = m.index + m[0].length;
     const follows = MERGED_RIGHT_AFTER.exec(flat.slice(end, end + NEAR));
     const precedes = follows ? null : MERGED_RIGHT_BEFORE.exec(flat.slice(Math.max(0, m.index - NEAR), m.index));
@@ -164,6 +169,22 @@ function requestsNamed(flat) {
     refs.set(m[1], { pr: Number(m[1]), kind: "PR_MERGED", negated: NEGATION.test(clause) });
   }
   return [...refs.values()];
+}
+// An explicit merge version is a separate assertion, not a synonym for "merged".
+function mergeVersion(flat, named) {
+  const shas = (pattern) => [...new Set([...flat.matchAll(pattern)].map((m) => m[1]))];
+  const heads = shas(/\b(?:head(?:\s+(?:sha|oid))?|tete(?:\s+(?:exacte|verrouillee))?)\s*[:=]?\s*\x60?([0-9a-f]{7,40})\b/g);
+  const merges = shas(/\b(?:merge(?:\s+commit)?|commit\s+de\s+fusion)\s*[:=]?\s*\x60?([0-9a-f]{7,40})\b/g);
+  const headSpecified = /\b(?:at\s+(?:the\s+)?head|head\s+(?:sha|oid)|tete\s+(?:exacte|verrouillee))\b/.test(flat);
+  if (!heads.length && !merges.length && !headSpecified) return {};
+  if (headSpecified && !heads.length) return { versionAmbiguous: true };
+  const refs = new Set(named.map((r) => (r.repo ?? "") + "#" + r.pr));
+  for (const m of flat.matchAll(new RegExp(PR.source, "g"))) {
+    if (!named.some((r) => r.pr === Number(m[1]))) refs.add("#" + m[1]);
+  }
+  // Do not guess which request a version belongs to in a compound statement.
+  if (refs.size !== 1 || heads.length > 1 || merges.length > 1) return { versionAmbiguous: true };
+  return { ...(heads.length ? { headSha: heads[0] } : {}), ...(merges.length ? { mergeSha: merges[0] } : {}) };
 }
 // A commit said in plain words, the way one speaks to someone who does not code: "Enregistré dans le projet
 // (version `58090f0`)". The sentence must say "enregistré", and the identifier must be written as one,
@@ -525,7 +546,7 @@ export function sentences(text) {
     if (!line || /^\|?\s*:?-{3,}/.test(line)) continue;
     // Dots inside `code`, [text](target) or a quotation do not end a sentence: a quoted
     // "les tests passent." must stay inside its quotation marks to be recognised as a quotation.
-    const masked = line.replace(/`[^`]*`|\]\([^)]*\)|«[^»]*»|“[^”]*”|「[^」]*」/g, (m) => m.replace(/[.!?;。！？；؟؛]/g, "\u0001"));
+    const masked = line.replace(/`[^`]*`|\]\([^)]*\)|«[^«»]*»|“[^“”]*”|「[^「」]*」/g, (m) => m.replace(/[.!?;。！？；؟؛]/g, "\u0001"));
     let cursor = 0;
     // Chinese ends a sentence with its own marks and no space after them; Arabic asks with "؟".
     for (const part of masked.split(/(?<=[.!?;؟؛])\s+|(?<=[。！？；])\s*|\s+\|\s+/)) {
@@ -567,6 +588,8 @@ export function extractClaims(text) {
   const identity = (c) =>
     c.kind === "PUSHED" && c.repo
       ? c.repo.toLowerCase() + "@" + (c.branch ?? "") + "@" + (c.sha ?? "")
+      : (c.kind === "PR_MERGED" || c.kind === "PR_OPENED")
+        ? [c.repo?.toLowerCase() ?? "", c.pr, c.headSha ?? "", c.mergeSha ?? "", Boolean(c.versionAmbiguous)].join("|")
       : c.kind === "COMMENT_POSTED" && c.repo && c.issue && !c.id
         ? c.repo.toLowerCase() + "#" + c.issue
         : (c.path ?? c.url ?? c.sha ?? c.pr ?? c.id ?? c.name ?? c.text ?? c.total ?? "");
@@ -632,6 +655,7 @@ export function extractClaims(text) {
     // Requests named by link or by number alone are read on the whole sentence: the number is often in brackets,
     // one clause away from its verb ("est ouverte (#171, [lien](…/pull/171))").
     const named = requestsNamed(flat);
+    const version = mergeVersion(flat, named);
     // Polarity is judged clause by clause: "committed, not pushed" holds two opposite claims.
     // Spanish "y" (and) separates too, but only in a sentence that is Spanish: in French "y" is also a pronoun
     // ("le contrôle des tests y passe" was cut in two on 12/11, and its claim lost).
@@ -664,8 +688,11 @@ export function extractClaims(text) {
         }
       }
       const pr = PR.exec(clause);
-      if (pr && (MERGED.test(clause) || (negated && MERGE_NOUN.test(clause)))) add({ kind: "PR_MERGED", pr: Number(pr[1]), ...base });
-      else if (pr && OPENED.test(clause)) add({ kind: "PR_OPENED", pr: Number(pr[1]), ...base });
+      // Prefer an explicitly qualified repository over an unqualified reference to the same number.
+      if (pr && !named.some((r) => r.repo && r.pr === Number(pr[1]))) {
+        if (MERGED.test(clause) || (negated && MERGE_NOUN.test(clause))) add({ kind: "PR_MERGED", pr: Number(pr[1]), ...base, ...version });
+        else if (OPENED.test(clause)) add({ kind: "PR_OPENED", pr: Number(pr[1]), ...base });
+      }
       if (COMMIT_VERB.test(clause)) {
         const shas = [...new Set([...(clause.match(SHA) ?? []), ...[...clause.matchAll(SHA_MARKED)].map((m) => m[1] ?? m[2])])];
         if (shas.length) for (const sha of shas) add({ kind: "COMMITTED", sha, ...base });
@@ -699,8 +726,8 @@ export function extractClaims(text) {
     }
     // After the clauses: a request the clauses already read (with the word "PR") keeps that reading.
     for (const ref of named) {
-      if (claims.some((c) => c.pr === ref.pr && c.sentence === full)) continue;
-      add({ kind: ref.kind, pr: ref.pr, ...(ref.repo ? { repo: ref.repo } : {}), negated: ref.negated, sentence: full });
+      if (claims.some((c) => c.pr === ref.pr && c.repo === ref.repo && c.kind === ref.kind && c.negated === ref.negated && c.sentence === full)) continue;
+      add({ kind: ref.kind, pr: ref.pr, ...(ref.repo ? { repo: ref.repo } : {}), negated: ref.negated, sentence: full, ...(ref.kind === "PR_MERGED" ? version : {}) });
     }
     if (pushSaid && !targets.length && /[:：]\s*$/.test(full)) listHead = { claim: claims.find((c) => c.kind === "PUSHED" && !c.repo && !c.negated && c.sentence === full) ?? null };
   }
