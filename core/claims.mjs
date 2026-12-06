@@ -172,19 +172,26 @@ function requestsNamed(flat) {
 }
 // An explicit merge version is a separate assertion, not a synonym for "merged".
 function mergeVersion(flat, named) {
-  const shas = (pattern) => [...new Set([...flat.matchAll(pattern)].map((m) => m[1]))];
-  const heads = shas(/\b(?:head(?:\s+(?:sha|oid))?|tete(?:\s+(?:exacte|verrouillee))?)\s*[:=]?\s*\x60?([0-9a-f]{7,40})\b/g);
-  const merges = shas(/\b(?:merge(?:\s+commit)?|commit\s+de\s+fusion)\s*[:=]?\s*\x60?([0-9a-f]{7,40})\b/g);
-  const headSpecified = /\b(?:at\s+(?:the\s+)?head|head\s+(?:sha|oid)|tete\s+(?:exacte|verrouillee))\b/.test(flat);
-  if (!heads.length && !merges.length && !headSpecified) return {};
-  if (headSpecified && !heads.length) return { versionAmbiguous: true };
+  // Recognize version labels independently of valid values: a malformed or absent
+  // value must never silently turn a versioned claim into an ordinary merge claim.
+  // Bare "merge" is a version label only with a hash-like value or explicit separator.
+  const markers = /(?<![\w./-])(?:head(?:\s+(?:sha|oid|hash))?|tete(?:\s+(?:exacte|verrouillee))?|merge\s+(?:commit|sha|oid|hash)|commit\s+de\s+fusion|merge(?=\s*[:=]|\s+\x60|\s+[0-9a-f]{4,}(?![a-z0-9_-])|\s+(?=[a-z0-9_-]*\d)[a-z0-9_-]{4,}))\b(?![\w/-])/g;
+  const heads = new Set(), merges = new Set();
+  for (const m of flat.matchAll(markers)) {
+    const rest = flat.slice(m.index + m[0].length);
+    // Consume the entire identifier, not a valid-looking prefix of a bad token.
+    const value = /^\s*[:=]?\s*\x60?([a-z0-9_-]+)/.exec(rest)?.[1];
+    if (!value || !/^[0-9a-f]{7,40}$/.test(value)) return { versionAmbiguous: true };
+    (/^(?:head|tete)\b/.test(m[0]) ? heads : merges).add(value);
+  }
+  if (!heads.size && !merges.size) return {};
   const refs = new Set(named.map((r) => (r.repo ?? "") + "#" + r.pr));
   for (const m of flat.matchAll(new RegExp(PR.source, "g"))) {
     if (!named.some((r) => r.pr === Number(m[1]))) refs.add("#" + m[1]);
   }
   // Do not guess which request a version belongs to in a compound statement.
-  if (refs.size !== 1 || heads.length > 1 || merges.length > 1) return { versionAmbiguous: true };
-  return { ...(heads.length ? { headSha: heads[0] } : {}), ...(merges.length ? { mergeSha: merges[0] } : {}) };
+  if (refs.size !== 1 || heads.size > 1 || merges.size > 1) return { versionAmbiguous: true };
+  return { ...(heads.size ? { headSha: [...heads][0] } : {}), ...(merges.size ? { mergeSha: [...merges][0] } : {}) };
 }
 // A commit said in plain words, the way one speaks to someone who does not code: "Enregistré dans le projet
 // (version `58090f0`)". The sentence must say "enregistré", and the identifier must be written as one,
