@@ -1205,6 +1205,7 @@ const homeDir = () => homeOf();
 export const target = (c) =>
   (c.kind === "PUSHED" && c.repo ? [c.repo, c.branch, c.sha].filter(Boolean).join(" ") : null) ??
   (c.kind === "COMMENT_POSTED" && c.repo && c.issue && !c.id ? c.repo + " #" + c.issue : null) ??
+  (c.kind === "PR_MERGED" && (c.headSha || c.mergeSha || c.versionAmbiguous) ? [c.repo ? c.repo + "#" + c.pr : "#" + c.pr, c.headSha ? "head " + c.headSha : null, c.mergeSha ? "merge " + c.mergeSha : null, c.versionAmbiguous ? "version ?" : null].filter(Boolean).join(" ") : null) ??
   c.path ?? c.url ?? c.sha ?? c.id ?? c.name ?? c.text ?? (c.pr ? "#" + c.pr : c.total ? c.passed + "/" + c.total : "");
 export function remember(report, meta = {}, refresh = true) {
   const dir = homeDir();

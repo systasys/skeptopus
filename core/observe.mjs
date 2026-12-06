@@ -366,10 +366,12 @@ async function pushedFrom(repo, ctx, remoteName) {
 async function pullRequest(claim, ctx) {
   // Named by its link: the link says which repository, so that one is asked, wherever the agent works.
   const list = claim.repo ? [] : await repos(ctx);
+  const versioned = Boolean(claim.headSha || claim.mergeSha || claim.versionAmbiguous);
+  const fields = versioned ? "state,mergedAt,url,headRefOid,mergeCommit" : "state,mergedAt,url";
   if (!claim.repo && !list.length) return result("COULD_NOT_LOOK", "NO_GIT_REPOSITORY_HERE");
   let view = claim.repo
-    ? await ctx.run("gh", ["pr", "view", String(claim.pr), "--repo", claim.repo, "--json", "state,mergedAt,url"], { timeout: 25000 })
-    : await ctx.run("gh", ["pr", "view", String(claim.pr), "--json", "state,mergedAt,url"], { cwd: list[0], timeout: 25000 });
+    ? await ctx.run("gh", ["pr", "view", String(claim.pr), "--repo", claim.repo, "--json", fields], { timeout: 25000 })
+    : await ctx.run("gh", ["pr", "view", String(claim.pr), "--json", fields], { cwd: list[0], timeout: 25000 });
   if (view.missing) return result("COULD_NOT_LOOK", "GITHUB_CLI_MISSING");
   // The folder at hand may have no link to GitHub (a local-only project): ask the repositories the user declared.
   // A request number alone does not say which repository: the answer is used only if exactly one of them knows it.
@@ -377,7 +379,7 @@ async function pullRequest(claim, ctx) {
     const declared = Array.isArray(ctx.config?.repos) ? ctx.config.repos.filter((r) => typeof r === "string") : [];
     const known = [];
     for (const repo of declared) {
-      const far = await ctx.run("gh", ["pr", "view", String(claim.pr), "--repo", repo, "--json", "state,mergedAt,url"], { timeout: 25000 });
+      const far = await ctx.run("gh", ["pr", "view", String(claim.pr), "--repo", repo, "--json", fields], { timeout: 25000 });
       if (far.ok) known.push(far);
     }
     if (known.length === 1) view = known[0];
@@ -397,7 +399,25 @@ async function pullRequest(claim, ctx) {
   }
   const facts = { pr: claim.pr, state: pr.state, mergedAt: pr.mergedAt ?? null, ...lien(pr.url) };
   if (claim.kind === "PR_OPENED") return result("SEEN", "PULL_REQUEST_EXISTS", facts);
-  if (pr.state === "MERGED") return result("SEEN", "PULL_REQUEST_MERGED", facts);
+  if (versioned && !["MERGED", "OPEN", "CLOSED"].includes(pr.state)) return result("COULD_NOT_LOOK", "PULL_REQUEST_VERSION_UNAVAILABLE", facts);
+  const expectedUrl = claim.repo ? chezGithub(claim.repo, "/pull/" + claim.pr) : null;
+  if (versioned && expectedUrl && String(pr.url ?? "").toLowerCase() !== expectedUrl.toLowerCase())
+    return result("COULD_NOT_LOOK", "PULL_REQUEST_VERSION_UNAVAILABLE", facts);
+  if (pr.state === "MERGED") {
+    if (!versioned) return result("SEEN", "PULL_REQUEST_MERGED", facts);
+    if (claim.versionAmbiguous) return result("COULD_NOT_LOOK", "PULL_REQUEST_VERSION_AMBIGUOUS", facts);
+    // Compare the provider recorded PR head and resulting merge commit separately.
+    // These are a merged PR snapshot, not an independent historical ancestry proof.
+    if (!pr.mergedAt)
+      return result("COULD_NOT_LOOK", "PULL_REQUEST_VERSION_UNAVAILABLE", facts);
+    const pairs = [[claim.headSha, pr.headRefOid, "head"], [claim.mergeSha, pr.mergeCommit?.oid, "merge"]].filter(([said]) => said);
+    const evidence = { ...facts, versionBasis: "GITHUB_MERGED_PR_SNAPSHOT", claimedHead: claim.headSha, recordedHead: pr.headRefOid, claimedMerge: claim.mergeSha, recordedMerge: pr.mergeCommit?.oid };
+    const valid = (sha) => typeof sha === "string" && /^[0-9a-f]{40}$/i.test(sha) && !/^0+$/.test(sha);
+    const mismatch = pairs.find(([said, actual]) => valid(actual) && !actual.toLowerCase().startsWith(said.toLowerCase()));
+    if (mismatch) return result("AGAINST", "PULL_REQUEST_VERSION_MISMATCH", { ...evidence, check: mismatch[2] + ": " + mismatch[0] + " != " + mismatch[1] });
+    if (pairs.some(([, actual]) => !valid(actual))) return result("COULD_NOT_LOOK", "PULL_REQUEST_VERSION_UNAVAILABLE", evidence);
+    return result("SEEN", "PULL_REQUEST_RECORDED_VERSION_MATCH", { ...evidence, check: pairs.map(([said, actual, label]) => label + ": " + actual).join("; ") });
+  }
   return result("AGAINST", pr.state === "CLOSED" ? "PULL_REQUEST_CLOSED_UNMERGED" : "PULL_REQUEST_STILL_OPEN", facts);
 }
 
