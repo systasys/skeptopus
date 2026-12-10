@@ -2,6 +2,14 @@
 
 The engine, its command line, its MCP server and the GitHub action. The editor extension carries the same engine and keeps its own list in `extension/CHANGELOG.md`.
 
+## 0.2.7
+
+"Contradicted" now needs a real failure, and a pull request is checked on the repository and the version the sentence names.
+
+- **No exit code is not a failure.** When the test command was stopped by a signal, refused at launch, or cut for printing too much, SkeptOpus answered "contradicted" although no test had failed. It now says "couldn't look". The same holds for a declared measurement.
+- **One failure that could not be confirmed is told as such.** When the first run fails and the second gives no result, the answer is "couldn't look", with the first exit code and the names of what failed. Two failing runs are still "contradicted".
+- **A pull request said with its repository or its commit** is read on that repository and compared with that commit. A version written in a way that cannot be read is no longer guessed.
+
 ## 0.2.6
 
 - The editor extension has a new icon: SkeptOpus in close-up, his monocle on what he reads.
