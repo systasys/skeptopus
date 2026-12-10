@@ -41,10 +41,12 @@ test("tests: only a run that ends with an exit code can contradict", async () =>
 });
 
 test("tests: a first failure that could not be confirmed is told, with its exit code and its name", async () => {
-  const seen = await tests([fail, stopped]);
-  assert.equal(seen.facts.firstExitCode, 1);
-  assert.equal(seen.facts.exitCode, null);
-  assert.match(seen.facts.check, /the broken one/);
+  for (const second of [stopped, late, missing]) {
+    const seen = await tests([fail, second]);
+    assert.equal(seen.facts.firstExitCode, 1);
+    assert.equal(seen.facts.exitCode, null);
+    assert.match(seen.facts.check, /the broken one/);
+  }
 });
 
 test("tests: real processes, cut for printing too much or stopped by a signal", async () => {
@@ -71,6 +73,17 @@ test("measure: a measurement with no exit code has measured nothing", async () =
   assert.deepEqual([(await measure(stopped)).outcome, (await measure(stopped)).why], ["COULD_NOT_LOOK", "MEASURE_COULD_NOT_RUN"]);
   assert.deepEqual([(await measure(fail)).outcome, (await measure(fail)).why], ["AGAINST", "MEASURED_AGAIN_FAILED"]);
   assert.equal((await measure(pass)).outcome, "SEEN");
+});
+
+test("measure: real processes, cut for printing too much or stopped by a signal", async () => {
+  const dir = scratch("skeptopus-noexit-");
+  const claim = { kind: "MEASURED", text: "typecheck clean", sentence: "typecheck clean" };
+  const real = (code) => observe(claim, { roots: [dir], config: { checks: [{ match: "typecheck", run: [node, "-e", code] }] } });
+  const seen = async (code) => { const { outcome, why } = await real(code); return [outcome, why]; };
+  assert.deepEqual(await seen("process.stdout.write('x'.repeat(9*1024*1024))"), ["COULD_NOT_LOOK", "MEASURE_COULD_NOT_RUN"]);
+  assert.deepEqual(await seen("process.exit(1)"), ["AGAINST", "MEASURED_AGAIN_FAILED"]);
+  if (process.platform === "win32") return;
+  assert.deepEqual(await seen("process.kill(process.pid,'SIGKILL')"), ["COULD_NOT_LOOK", "MEASURE_COULD_NOT_RUN"]);
 });
 
 test("the new reasons are worded in every language", () => {
