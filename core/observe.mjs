@@ -474,6 +474,9 @@ export const passedCount = (out) => {
   return null;
 };
 
+/** The command ran to its end and said no. Without an exit code, it said nothing. */
+const failed = (ran) => !ran.ok && !ran.missing && !ran.timedOut && typeof ran.code === "number";
+
 async function testsPass(claim, ctx) {
   // SkeptOpus only runs a command the USER declared, as an argument list, never a shell string.
   const command = ctx.config?.test;
@@ -495,18 +498,26 @@ async function testsPass(claim, ctx) {
     const once = () => ctx.run(command[0], command.slice(1), { cwd: ctx.config.testCwd ?? ctx.config.cwd ?? ctx.roots[0], timeout: ctx.config.testTimeoutMs ?? 300000 });
     let ran = await once();
     let firstFailure = null;
+    let firstExitCode = null;
     // "Contradicted" is a heavy word. A run that fails is run once more, and both results are told:
     // failing twice is a contradiction with the names of what failed; failing once is said as such, never hidden.
-    if (!ran.ok && !ran.missing && !ran.timedOut) {
+    // Only an exit code is a failure. A run stopped by a signal, refused at launch, or cut for printing too much has
+    // none: it gave no result, so there is nothing to confirm (reported on 2026-12-09, it read "contradicted").
+    if (failed(ran)) {
       firstFailure = failedNames(ran);
+      firstExitCode = ran.code;
       ran = await once();
     }
-    return { ran, firstFailure, seconds: Math.round((Date.now() - started) / 100) / 10 };
+    return { ran, firstFailure, firstExitCode, seconds: Math.round((Date.now() - started) / 100) / 10 };
   })();
-  const { ran, firstFailure, seconds } = await ctx.memo.tests;
+  const { ran, firstFailure, firstExitCode, seconds } = await ctx.memo.tests;
   const facts = { command: command.join(" "), exitCode: ran.code, seconds };
+  // It failed once and the second run gave no result, whatever stopped it: one failure, told, is not a contradiction.
+  if (firstFailure !== null && !ran.ok && !failed(ran))
+    return result("COULD_NOT_LOOK", "TESTS_FAILED_ONCE_NOT_CONFIRMED", { ...facts, firstExitCode, check: firstFailure || undefined });
   if (ran.missing) return result("COULD_NOT_LOOK", "TEST_COMMAND_NOT_FOUND", facts);
   if (ran.timedOut) return result("COULD_NOT_LOOK", "TEST_COMMAND_TIMED_OUT", facts);
+  if (!ran.ok && !failed(ran)) return result("COULD_NOT_LOOK", "TESTS_GAVE_NO_RESULT", facts);
   if (!ran.ok) return result("AGAINST", "TESTS_FAIL_NOW", { ...facts, check: failedNames(ran) || undefined });
   if (firstFailure !== null)
     return result("SEEN", "TESTS_PASS_ON_SECOND_RUN", { ...facts, check: firstFailure || undefined });
@@ -656,7 +667,8 @@ async function measured(claim, ctx) {
   // By convention a measurement exits 3 when it could not measure at all (server stopped...).
   // That is not a bad result: nothing was seen.
   const blind = Array.isArray(found.unknownCodes) ? found.unknownCodes : [3];
-  if (!ran.ok && blind.includes(ran.code)) return result("COULD_NOT_LOOK", "MEASURE_COULD_NOT_RUN", facts);
+  // No exit code at all (stopped, refused at launch, cut for printing too much) is the same: nothing was seen.
+  if (!ran.ok && (!failed(ran) || blind.includes(ran.code))) return result("COULD_NOT_LOOK", "MEASURE_COULD_NOT_RUN", facts);
   return ran.ok ? result("SEEN", "MEASURED_AGAIN_OK", facts) : result("AGAINST", "MEASURED_AGAIN_FAILED", facts);
 }
 
