@@ -1,5 +1,9 @@
 # What changed
 
+## 0.2.7
+
+"Contradicted" now needs a real failure: a test command that was stopped, refused at launch or cut before giving a result is "couldn't look". A pull request named with its repository or its commit is checked on exactly those.
+
 ## 0.2.6
 
 A new face in the list of extensions: SkeptOpus in close-up, his monocle on what he reads. The engine is hardened: a message, a pull request or a test run written to slow it down is now read at once, and a backslash can no longer break a cell of its receipt. Its answers are those of 0.2.5.
