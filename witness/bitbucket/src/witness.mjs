@@ -34,7 +34,7 @@ const PR_REFS = (s) => {
   return out;
 };
 // A link to code that is not on Bitbucket: a host this witness does not read.
-const OUTSIDE_CODE = /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)\b)([\w.-]+)(\/[^\s)>\]]*)?/gi;
+const OUTSIDE_CODE = /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)(?=[/:?#\s)>\]]|$))([\w.-]+)(\/[^\s)>\]]*)?/gi;
 const outsideCode = (s) => [...String(s ?? "").matchAll(OUTSIDE_CODE)].some((m) => /(^|\.)(github\.com|gitlab\.com|gitea\.|codeberg\.org|dev\.azure\.com|sourceforge\.net)/i.test(m[1]) || /\/(pull|pulls|commit|commits|merge_requests|compare|tree|blob)\b/i.test(m[2] ?? ""));
 const samePrefix = (a, b) => { const x = a.toLowerCase(), y = b.toLowerCase(); return Math.min(x.length, y.length) >= 7 && (x.startsWith(y) || y.startsWith(x)); };
 
@@ -248,7 +248,7 @@ export async function witness(message, where = {}, probe) {
   // this witness does not read, and one pull request number named in two repositories. What was read and found
   // false stays false; what was read and found true is said could not look, with the reason.
   // A sentence about tests that links anything off Bitbucket (a Gerrit change, a CI page) points at builds not read here.
-  const offsiteTests = String(message).split(/(?<=[.!?])\s+|\n+/).some((x) => TEST_SENTENCE.test(x) && /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)\b)/i.test(x));
+  const offsiteTests = String(message).split(/(?<=[.!?])\s+|\n+/).some((x) => TEST_SENTENCE.test(x) && /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)(?=[/:?#\s)>\]]|$))/i.test(x));
   const unsure = outsideCode(message) || offsiteTests
     ? "The message links code or builds outside Bitbucket, which this witness does not read, so nothing in it is counted as seen."
     : (() => {
