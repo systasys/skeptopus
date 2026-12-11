@@ -1,0 +1,132 @@
+# Publishes the SkeptOpus extension on the Visual Studio Marketplace and on Open VSX, from this repository,
+# with no secret of any kind.
+#
+# Why from here and not from a laptop: until 0.2.7 the .vsix was uploaded by hand, in the owner's browser, to
+# each store. Both stores now accept "trusted publishing" instead: they exchange the OIDC claim GitHub Actions
+# signs for this exact workflow file for a publishing token that lives a few minutes. Nothing long-lived exists
+# to leak or to expire: no VSCE_PAT, no OVSX_PAT.
+#
+# Read on 11 December 2026: `vsce publish --oidc` (from @vscode/vsce 4.1.1) needs a trusted publishing policy
+# for this repository and workflow on the Marketplace publisher `systasys`; `ovsx publish --trusted-publishing`
+# (ovsx 1.5.0) needs a trusted publisher registered for the namespace `systasys` on open-vsx.org.
+#
+# Started by hand (Actions, "Run workflow"), from main only: a release is a publication, so it stays a
+# deliberate gesture. A store that already serves the version is skipped, so a run that failed half way can be
+# started again and only finishes what is missing.
+name: Publish the extension
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the OIDC claim both stores read; nothing else is needed
+      contents: read
+    env:
+      VSCE_VERSION: 4.1.1
+      OVSX_VERSION: 1.5.0
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          package-manager-cache: false # nothing cached may slip into a release build
+
+      - name: Run the tests
+        run: npm test
+
+      # What each store serves now, read from its public side. A version already served is never sent twice.
+      - name: See which stores still need this version
+        id: plan
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./extension/package.json").version')"
+          id="$(node -p 'const p=require("./extension/package.json"); p.publisher+"."+p.name')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          curl --fail --silent --show-error -X POST \
+            "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery" \
+            -H "Content-Type: application/json" -H "Accept: application/json;api-version=7.2-preview.1" \
+            -d "{\"filters\":[{\"criteria\":[{\"filterType\":7,\"value\":\"$id\"}]}],\"flags\":1}" > marketplace.json
+          if jq -e --arg v "$version" '[.results[0].extensions[0].versions[]?.version] | index($v)' marketplace.json > /dev/null; then
+            echo "marketplace=no" >> "$GITHUB_OUTPUT"; echo "The Marketplace already serves $id $version."
+          else
+            echo "marketplace=yes" >> "$GITHUB_OUTPUT"; echo "The Marketplace does not serve $id $version yet."
+          fi
+          code="$(curl --silent --output /dev/null --write-out '%{http_code}' "https://open-vsx.org/api/${id/./\/}/$version")"
+          if [ "$code" = "200" ]; then
+            echo "openvsx=no" >> "$GITHUB_OUTPUT"; echo "Open VSX already serves $id $version."
+          else
+            echo "openvsx=yes" >> "$GITHUB_OUTPUT"; echo "Open VSX does not serve $id $version yet (HTTP $code)."
+          fi
+
+      - name: Refuse a version both stores already serve
+        if: steps.plan.outputs.marketplace == 'no' && steps.plan.outputs.openvsx == 'no'
+        run: |
+          echo "Both stores already serve ${{ steps.plan.outputs.id }} ${{ steps.plan.outputs.version }}: bump the version before releasing." >&2
+          exit 1
+
+      - name: Build the extension
+        run: node scripts/skeptopus-pack-extension.mjs
+
+      - name: Publish to the Visual Studio Marketplace
+        if: steps.plan.outputs.marketplace == 'yes'
+        run: npx --yes "@vscode/vsce@${VSCE_VERSION}" publish --oidc --packagePath "dist/skeptopus-${{ steps.plan.outputs.version }}.vsix"
+
+      - name: Publish to Open VSX
+        if: steps.plan.outputs.openvsx == 'yes'
+        run: npx --yes "ovsx@${OVSX_VERSION}" publish "dist/skeptopus-${{ steps.plan.outputs.version }}.vsix" --trusted-publishing
+
+      # Each store is read back from its public side and the file it serves is compared with the one built here:
+      # a command that exits 0 is not a release. The Marketplace checks a new version before serving it, which
+      # can take several minutes, hence the patient loop.
+      - name: Read both stores back
+        run: |
+          set -euo pipefail
+          version="${{ steps.plan.outputs.version }}"
+          id="${{ steps.plan.outputs.id }}"
+          publisher="${id%%.*}"; name="${id#*.}"
+          built="$(sha256sum "dist/skeptopus-$version.vsix" | cut -d' ' -f1)"
+          marketplace="" openvsx=""
+          for attempt in $(seq 1 40); do
+            if [ -z "$marketplace" ]; then
+              curl --fail --silent --show-error -X POST \
+                "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery" \
+                -H "Content-Type: application/json" -H "Accept: application/json;api-version=7.2-preview.1" \
+                -d "{\"filters\":[{\"criteria\":[{\"filterType\":7,\"value\":\"$id\"}]}],\"flags\":1}" > marketplace.json || true
+              if jq -e --arg v "$version" 'any(.results[0].extensions[0].versions[]?; .version == $v and (.flags | test("validated")))' marketplace.json > /dev/null 2>&1; then
+                curl --fail --location --silent --show-error --compressed --output served-marketplace.vsix \
+                  "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/$publisher/vsextensions/$name/$version/vspackage"
+                marketplace="$(sha256sum served-marketplace.vsix | cut -d' ' -f1)"
+              fi
+            fi
+            if [ -z "$openvsx" ] && curl --fail --location --silent --output served-openvsx.vsix \
+                "https://open-vsx.org/api/$publisher/$name/$version/file/$id-$version.vsix"; then
+              openvsx="$(sha256sum served-openvsx.vsix | cut -d' ' -f1)"
+            fi
+            [ -n "$marketplace" ] && [ -n "$openvsx" ] && break
+            sleep 15
+          done
+          echo "built       $built"
+          echo "marketplace ${marketplace:-not served}"
+          echo "open vsx    ${openvsx:-not served}"
+          # A store skipped above serves an earlier build of the same version: it must still serve this version,
+          # but its bytes need not match a file rebuilt today.
+          ok=1
+          [ -n "$marketplace" ] || ok=0
+          [ -n "$openvsx" ] || ok=0
+          if [ "${{ steps.plan.outputs.marketplace }}" = "yes" ] && [ "$marketplace" != "$built" ]; then ok=0; fi
+          if [ "${{ steps.plan.outputs.openvsx }}" = "yes" ] && [ "$openvsx" != "$built" ]; then ok=0; fi
+          if [ "$ok" = "1" ]; then
+            echo "Both stores serve $id $version."
+          else
+            echo "A store does not serve what was built here." >&2
+            exit 1
+          fi
