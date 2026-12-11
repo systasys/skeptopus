@@ -6,9 +6,9 @@
 # organisation membership and the registry offers only the person's own namespace. Tried on 14 November 2026
 # and refused with 403, which is what sent this workflow here.
 #
-# The npm package is published on purpose, by hand, from the account that owns the name: nothing here touches
-# npm. This workflow only tells the registry where to find a version that is already out, and the registry
-# checks that claim itself by reading `mcpName` in the published package.json.
+# The npm package is published first, by publish-npm.yml: nothing here touches npm. This workflow only tells
+# the registry where to find a version that is already out, and the registry checks that claim itself by
+# reading `mcpName` in the published package.json.
 #
 # Started by hand (Actions, "Run workflow"): a listing is a publication, so it stays a deliberate gesture.
 name: Publish to MCP Registry
