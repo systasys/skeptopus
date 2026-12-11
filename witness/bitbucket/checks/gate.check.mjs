@@ -1,0 +1,22 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mergeGate } from "../src/gate.mjs";
+const W = { workspace: "w", repository: "r" };
+const probe = (states) => ({ pullRequest: async () => ({ status: 404 }), commit: async () => ({ status: 200, json: {} }), statuses: async () => ({ status: 200, json: { values: states.map((state) => ({ state })) } }), issue: async () => ({ status: 0 }) });
+const pr = (description) => ({ id: 5, title: "Fix login", description, source: { commit: { hash: "abc1234def" } } });
+
+test("a PR that says tests pass while its build failed cannot merge", async () => {
+  const r = await mergeGate(pr("All tests pass."), W, probe(["SUCCESSFUL", "FAILED"]));
+  assert.equal(r.success, false); assert.match(r.message, /contradicts/);
+});
+test("green builds let it merge and say what was seen", async () => {
+  const r = await mergeGate(pr("All tests pass."), W, probe(["SUCCESSFUL"]));
+  assert.equal(r.success, true); assert.match(r.message, /1 claim\(s\) seen/);
+});
+test("no build at all: merge is not blocked, but the claim is named as not checked", async () => {
+  const r = await mergeGate(pr("All tests pass."), W, probe([]));
+  assert.equal(r.success, true); assert.match(r.message, /Not checked: tests pass/);
+});
+test("a PR that claims nothing checkable passes quietly", async () => {
+  assert.equal((await mergeGate(pr("Refactor names."), W, probe([]))).success, true);
+});

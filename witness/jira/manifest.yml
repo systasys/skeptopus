@@ -1,0 +1,112 @@
+modules:
+  rovo:agent:
+    - key: skeptopus-witness
+      name: SkeptOpus Witness
+      description: Checks what an AI agent says it did against Bitbucket and Jira, and
+        answers seen, not found, contradicted or couldn't look.
+      prompt: resource:agent-resource;witness.txt
+      conversationStarters:
+        - "Done: merged PR #42 and all tests pass. Is that true?"
+        - Check the last agent message on this issue
+      actions:
+        - check-done-claim
+  action:
+    - key: check-done-claim
+      name: Check a done claim
+      function: checkDoneClaim
+      actionVerb: GET
+      description: Use this whenever someone, human or AI, says work is done (merged,
+        pushed, committed, tests or CI green, issue moved to Done, deployed).
+        Pass the exact message. It returns one verdict per claim with the
+        evidence it read.
+      inputs:
+        message:
+          title: Message
+          type: string
+          required: true
+          description: The exact text that claims the work is done.
+        workspace:
+          title: Bitbucket workspace
+          type: string
+          required: false
+          description: Bitbucket workspace slug, if the claim is about a Bitbucket
+            repository.
+        repository:
+          title: Bitbucket repository
+          type: string
+          required: false
+          description: Bitbucket repository slug.
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: Jira issue the claim is about, for example PROJ-12.
+  rovo:mcp:
+    - key: skeptopus-mcp
+      name: SkeptOpus Witness MCP
+      tools:
+        - check-done-claim
+  jira:issuePanel:
+    - key: witness-panel
+      resource: panel-ui
+      resolver:
+        function: resolver
+      render: native
+      title: SkeptOpus Witness
+      icon: resource:icons;witness.svg
+  jira:globalPage:
+    - key: witness-board
+      resource: board-ui
+      resolver:
+        function: resolver
+      render: native
+      title: Who says done
+      icon: resource:icons;witness.svg
+  trigger:
+    - key: witness-on-comment
+      function: onComment
+      events:
+        - avi:jira:commented:issue
+    - key: witness-on-done
+      function: onIssueUpdated
+      events:
+        - avi:jira:updated:issue
+  function:
+    - key: checkDoneClaim
+      handler: index.checkDoneClaim
+    - key: onComment
+      handler: index.onComment
+    - key: onIssueUpdated
+      handler: index.onIssueUpdated
+    - key: resolver
+      handler: index.handler
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+  external:
+    fetch:
+      backend:
+        - address: api.bitbucket.org
+resources:
+  - key: agent-resource
+    path: prompts
+  - key: panel-ui
+    path: src/frontend/panel.jsx
+  - key: board-ui
+    path: src/frontend/board.jsx
+  - key: icons
+    path: icons
+app:
+  rovo:
+    tag: witness
+    description: Checks claims that work is done against Bitbucket and Jira, and seals each answer.
+    keywords:
+      - done-claims
+      - verification
+      - receipts
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/491b9277-7c08-4cbe-84fa-2c44803f4150

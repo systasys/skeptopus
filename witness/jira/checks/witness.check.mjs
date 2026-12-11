@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { witness, readClaims } from "../src/witness.mjs";
+
+const W = { workspace: "acme", repository: "shop" };
+const fake = (over = {}) => ({
+  pullRequest: async (_w, pr) => over.pr?.[pr] ?? { status: 404, json: null },
+  commit: async (_w, sha) => over.commit?.[sha] ?? { status: 404, json: null },
+  statuses: async (_w, sha) => over.statuses?.[sha] ?? { status: 200, json: { values: [] } },
+  issue: async (k) => over.issue?.[k] ?? { status: 404, json: null },
+});
+const v = (r) => r.rows.map((x) => x.verdict + ":" + x.claim);
+
+test("merged PR that is merged is seen; one that is open is contradicted", async () => {
+  const p = fake({ pr: { 42: { status: 200, json: { state: "MERGED" } }, 43: { status: 200, json: { state: "OPEN" } } } });
+  assert.deepEqual(v(await witness("Merged PR #42.", W, p)), ["SEEN:PR #42 merged"]);
+  const r = await witness("Merged PR #43.", W, p);
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("tests pass is read from Bitbucket builds on the named commit, never from the agent", async () => {
+  const ok = fake({ commit: { ee89a26: { status: 200, json: { hash: "ee89a26" } } }, statuses: { ee89a26: { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } } } });
+  assert.deepEqual(v(await witness("Committed ee89a26. All tests pass.", W, ok)), ["SEEN:committed ee89a26", "SEEN:tests pass"]);
+  const red = fake({ commit: { ee89a26: { status: 200, json: {} } }, statuses: { ee89a26: { status: 200, json: { values: [{ state: "SUCCESSFUL" }, { state: "FAILED" }] } } } });
+  assert.equal((await witness("Committed ee89a26. All tests pass.", W, red)).overall, "CONTRADICTED");
+  const none = fake({ commit: { ee89a26: { status: 200, json: {} } } });
+  assert.deepEqual(v(await witness("Committed ee89a26. All tests pass.", W, none)), ["SEEN:committed ee89a26", "COULD_NOT_LOOK:tests pass"]);
+});
+
+test("tests pass with only a PR uses the PR's source commit", async () => {
+  const p = fake({ pr: { 7: { status: 200, json: { state: "MERGED", source: { commit: { hash: "abc1234" } } } } }, statuses: { abc1234: { status: 200, json: { values: [{ state: "INPROGRESS" }] } } } });
+  assert.deepEqual(v(await witness("Merged PR #7, all tests pass.", W, p)), ["SEEN:PR #7 merged", "COULD_NOT_LOOK:tests pass"]);
+});
+
+test("a Jira issue said done is checked against its status category", async () => {
+  const p = fake({ issue: { "PROJ-12": { status: 200, json: { fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } } } }, "PROJ-13": { status: 200, json: { fields: { status: { name: "Done", statusCategory: { key: "done" } } } } } } });
+  assert.deepEqual(v(await witness("Moved PROJ-12 to Done.", {}, p)), ["CONTRADICTED:PROJ-12 done"]);
+  assert.deepEqual(v(await witness("PROJ-13 is done.", {}, p)), ["SEEN:PROJ-13 done"]);
+  assert.deepEqual(readClaims("PROJ-14 is not done yet."), []);
+});
+
+test("without a repository, nothing is upgraded: could not look", async () => {
+  assert.deepEqual(v(await witness("Merged PR #42.", {}, fake())), ["COULD_NOT_LOOK:PR #42 merged"]);
+  assert.equal((await witness("Done.", W, fake())).overall, "COULD_NOT_LOOK");
+});
+
+test("a failing read is told, never turned into seen", async () => {
+  const p = { ...fake(), pullRequest: async () => { throw new Error("network down"); } };
+  assert.deepEqual(v(await witness("Merged PR #42.", W, p)).map((x) => x.split(":")[0]), ["COULD_NOT_LOOK"]);
+});
+
+test("a bare done beside a checkable claim is its summary, not a separate unknown", async () => {
+  const probe = { pullRequest: async () => ({ status: 200, json: { state: "MERGED", source: {} } }) };
+  const r = await witness("Done. PR https://bitbucket.org/ws/repo/pull-requests/7 merged.", {}, probe);
+  assert.equal(r.overall, "SEEN");
+  assert.ok(!r.rows.some((x) => x.claim === "done"));
+  const v = await witness("Done.", {}, probe);
+  assert.equal(v.overall, "COULD_NOT_LOOK");
+});
+
+test("a pull request qualified with its repository is read in that repository, not the context one", async () => {
+  const asked = [];
+  const p = { pullRequest: async (w, pr) => { asked.push(`${w.workspace}/${w.repository}#${pr}`); return pr === 615 ? { status: 200, json: { state: "MERGED" } } : { status: 200, json: { state: "OPEN" } }; } };
+  const r = await witness("Merged PR atlassian/atlassian-connect-express#615.", { workspace: "acme", repository: "shop" }, p);
+  assert.deepEqual(asked, ["atlassian/atlassian-connect-express#615"]);
+  assert.deepEqual(v(r), ["SEEN:PR atlassian/atlassian-connect-express#615 merged"]);
+});
+
+test("the merge commit said with a merge is checked against Bitbucket's own record", async () => {
+  const p = { pullRequest: async () => ({ status: 200, json: { state: "MERGED", merge_commit: { hash: "4f2a9c1e7b3d" } } }), commit: async (_w, sha) => (sha === "4f2a9c1" ? { status: 200, json: { hash: "4f2a9c1e7b3d" } } : { status: 404, json: null }) };
+  const rows = (r) => v(r).filter((x) => !x.includes("committed"));
+  assert.deepEqual(rows(await witness("Merged PR #7 (merge commit 4f2a9c1).", W, p)), ["SEEN:PR #7 merged", "SEEN:PR #7 merged: merge commit 4f2a9c1"]);
+  const r = await witness("Merged PR #7 (merge commit 9999999).", W, p);
+  assert.equal(r.overall, "CONTRADICTED");
+  assert.deepEqual(rows(r), ["SEEN:PR #7 merged", "CONTRADICTED:PR #7 merged: merge commit 9999999"]);
+});

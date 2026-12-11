@@ -1,0 +1,21 @@
+modules:
+  bitbucket:mergeCheck:
+    - key: witness-merge-check
+      function: checkMerge
+      name: SkeptOpus Witness
+      description: Blocks a merge when the pull request claims something Bitbucket
+        contradicts, such as tests passing on a red build.
+      triggers:
+        - on-merge
+        - on-code-pushed
+  function:
+    - key: checkMerge
+      handler: index.checkMerge
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+    - read:repository:bitbucket
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/b9a88543-3f40-4ce2-bf02-0b1c3b1467b8
