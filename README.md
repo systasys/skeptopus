@@ -164,6 +164,10 @@ It reads claims in English, French, Spanish, Chinese and Arabic. A plan, a quest
 
 The journal page reads in the five languages, shows one character per answer, and puts the octopus on top in the pose of the day's worst answer. A file seen at night and changed or deleted since is marked so the morning after.
 
+## In Jira and Bitbucket
+
+[SkeptOpus Witness](witness/) brings the same check to teams: in Jira, every comment that says work is done is answered in the thread and sealed in a chained receipt, a move to Done re-checks the linked pull requests, and a Rovo agent and an MCP tool expose the check to other agents; in Bitbucket, a merge check fails a pull request whose description Bitbucket contradicts. Two Forge apps, MIT, in [`witness/`](witness/).
+
 ## Privacy
 
 No server, no account, no telemetry. Everything it keeps stays in `~/.skeptopus`. It uses the network for four things only: your own git remote, GitHub through `gh`, GitHub's public side with no login (for a repository or an issue a sentence names), and a page an AI says is live (turn that off with `"web": false`).

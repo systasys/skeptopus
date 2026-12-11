@@ -1,0 +1,3 @@
+{ "name": "skeptopus-witness-bitbucket", "version": "0.1.0", "private": true, "license": "MIT",
+  "scripts": { "test": "node --test checks/*.check.mjs" },
+  "dependencies": { "@forge/api": "^6.0.0" } }
