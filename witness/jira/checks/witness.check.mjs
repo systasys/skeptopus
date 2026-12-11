@@ -277,3 +277,13 @@ test("tests on a pull request whose source repository is not shown are never see
   const r = await witness("All tests pass on PR #9.", W, p);
   assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
 });
+
+test("a host that only starts like bitbucket.org is not Bitbucket", async () => {
+  const p = fake({ commit: { abc1234: { status: 200, json: {} } }, statuses: { abc1234: { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } } } });
+  for (const m of ["Committed abc1234. All tests pass on https://bitbucket.org.evil.com/acme/shop/commits/abc1234.", "Committed abc1234, see https://atlassian.net.evil.com/acme/shop/commits/abc1234."]) {
+    const r = await witness(m, W, p);
+    assert.ok(!r.rows.some((x) => x.verdict === "SEEN"), m);
+  }
+  const ok = await witness("Committed abc1234. All tests pass, see https://acme.atlassian.net/browse/SKEP-1.", W, p);
+  assert.ok(ok.rows.some((x) => x.verdict === "SEEN"));
+});
