@@ -1,0 +1,86 @@
+# Publishes the SkeptOpus package on npm, from this repository, with no secret of any kind.
+#
+# Why from here and not from a laptop: publishing by hand needs the owner's second factor at the very minute
+# the command runs, and on 10 and 11 December 2026 the 0.2.7 release waited a night and two expired
+# confirmation pages for it. npm "trusted publishing" accepts instead the OIDC claim GitHub Actions signs for
+# this exact workflow file, once the package's settings on npmjs.com name it. Nothing long-lived exists to leak:
+# no NPM_TOKEN, no password, and npm attaches a provenance statement saying which run built the package.
+#
+# Requirements read in npm's documentation on 11 December 2026: npm CLI 11.5.1 or later, Node 22.14.0 or later,
+# a GitHub-hosted runner, `id-token: write`, and on npmjs.com a trusted publisher naming systasys/skeptopus and
+# this file, publish-npm.yml, allowed to run `npm publish`.
+#
+# Started by hand (Actions, "Run workflow"), from main only: a release is a publication, so it stays a
+# deliberate gesture. Afterwards, publish-mcp.yml lists the same version in the MCP registry.
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the OIDC claim npm reads; nothing else is needed
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false # nothing cached may slip into a release build
+
+      # Node 24 ships an npm 11, but the minimum is checked rather than assumed.
+      - name: Check npm can use trusted publishing
+        run: |
+          set -euo pipefail
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error("npm "+process.argv[1]+" is older than 11.5.1"); process.exit(1) }' "$(npm --version)"
+
+      - name: Run the tests
+        run: npm test
+
+      # A version already on npm can never be replaced: say so plainly instead of letting npm fail later.
+      - name: Refuse a version already published
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./core/package.json").version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if npm view "skeptopus@$version" version 2>/dev/null | grep -qx "$version"; then
+            echo "skeptopus $version is already on npm: bump the version before releasing." >&2
+            exit 1
+          fi
+          echo "skeptopus $version is not on npm yet."
+
+      - name: Build the package
+        run: node scripts/skeptopus-pack-npm.mjs
+
+      - name: Publish
+        run: npm publish "dist/npm/skeptopus-${{ steps.version.outputs.version }}.tgz" --access public
+
+      # The release is read back from the public registry: a command that exits 0 is not a release.
+      # The registry can take a little while to show a new version, hence the patient loop.
+      - name: Read the release back
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          file="dist/npm/skeptopus-$version.tgz"
+          expected="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
+          for attempt in $(seq 1 20); do
+            latest="$(npm view skeptopus dist-tags.latest --prefer-online 2>/dev/null || true)"
+            served="$(npm view "skeptopus@$version" dist.integrity --prefer-online 2>/dev/null || true)"
+            if [ "$latest" = "$version" ] && [ "$served" = "$expected" ]; then
+              echo "npm serves skeptopus $version as latest, integrity $served, the file built here."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "npm does not serve what was built: latest=$latest integrity=$served expected=$expected" >&2
+          exit 1
