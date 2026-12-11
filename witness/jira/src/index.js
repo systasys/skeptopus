@@ -14,7 +14,19 @@ const asResult = async (res) => ({ status: res.status, json: res.ok ? await res.
 const bitbucket = {
   pullRequest: async (w, pr) => asResult(await bb(`/2.0/repositories/${e(w.workspace)}/${e(w.repository)}/pullrequests/${e(pr)}`)),
   commit: async (w, sha) => asResult(await bb(`/2.0/repositories/${e(w.workspace)}/${e(w.repository)}/commit/${e(sha)}`)),
-  statuses: async (w, sha) => asResult(await bb(`/2.0/repositories/${e(w.workspace)}/${e(w.repository)}/commit/${e(sha)}/statuses`)),
+  // Every page of build statuses, up to 10 pages of 100; past that, "next" stays set and the witness says it could not look.
+  statuses: async (w, sha) => {
+    let res = await bb(`/2.0/repositories/${e(w.workspace)}/${e(w.repository)}/commit/${e(sha)}/statuses?pagelen=100`);
+    if (!res.ok) return { status: res.status, json: null };
+    const json = await res.json(); const values = [...(json.values ?? [])]; let next = json.next ?? null;
+    for (let i = 0; next && i < 9; i++) {
+      if (!next.startsWith("https://api.bitbucket.org/")) break;
+      res = await bb(next.slice("https://api.bitbucket.org".length));
+      if (!res.ok) return { status: res.status, json: null };
+      const page = await res.json(); values.push(...(page.values ?? [])); next = page.next ?? null;
+    }
+    return { status: 200, json: { values, next } };
+  },
 };
 export async function issueRepository(key, jira) {
   const res = await jira(route`/rest/api/2/issue/${key}?fields=description,comment`);

@@ -74,3 +74,24 @@ test("the merge commit said with a merge is checked against Bitbucket's own reco
   assert.equal(r.overall, "CONTRADICTED");
   assert.deepEqual(rows(r), ["SEEN:PR #7 merged", "CONTRADICTED:PR #7 merged: merge commit 9999999"]);
 });
+
+test("a pull request link to another repository is read in that repository", async () => {
+  const asked = [];
+  const p = { pullRequest: async (w, pr) => { asked.push(`${w.workspace}/${w.repository}#${pr}`); return { status: 200, json: { state: "OPEN" } }; } };
+  const r = await witness("Merged https://bitbucket.org/other/lib/pull-requests/9 too.", { workspace: "acme", repository: "shop" }, p);
+  assert.deepEqual(asked, ["other/lib#9"]);
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("pushed to a named branch: the commit is seen, the branch is said unchecked", async () => {
+  const p = { commit: async () => ({ status: 200, json: { hash: "ee89a26" } }) };
+  const r = await witness("Pushed to main, commit ee89a26.", W, p);
+  assert.notEqual((await witness("Pushed ee89a26 to origin/release.", W, p)).overall, "SEEN");
+  assert.ok(r.rows.some((x) => x.verdict === "COULD_NOT_LOOK" && /: on main$/.test(x.claim)), JSON.stringify(r.rows));
+  assert.notEqual(r.overall, "SEEN");
+});
+
+test("a build list cut short is never all green", async () => {
+  const p = fake({ commit: { ee89a26: { status: 200, json: {} } }, statuses: { ee89a26: { status: 200, json: { values: [{ state: "SUCCESSFUL" }], next: "https://api.bitbucket.org/2.0/x?page=2" } } } });
+  assert.deepEqual(v(await witness("Committed ee89a26. All tests pass.", W, p)), ["SEEN:committed ee89a26", "COULD_NOT_LOOK:tests pass"]);
+});

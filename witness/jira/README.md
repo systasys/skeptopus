@@ -24,6 +24,6 @@ Forge app, Node 24 runtime, deployed to production. Four answers, never upgraded
 
 ## Tests
     npm ci
-    npm test        # 15 checks, fake Jira and Bitbucket answers
+    npm test        # 18 checks, fake Jira and Bitbucket answers
 
 The claim reader `src/claims.mjs` is SkeptOpus's own (github.com/systasys/skeptopus, MIT), version 0.2.7.
