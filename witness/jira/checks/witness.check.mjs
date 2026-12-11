@@ -164,7 +164,7 @@ test("the same commit linked on GitHub and on Bitbucket keeps the GitHub part as
   const p = fake({ commit: { [sha]: { status: 200, json: { hash: sha } } } });
   const r = await witness(`Committed https://bitbucket.org/acme/shop/commits/${sha} and https://github.com/acme/shop/commit/${sha}.`, {}, p);
   assert.equal(r.overall, "COULD_NOT_LOOK");
-  assert.ok(r.rows.some((x) => x.verdict === "SEEN") && r.rows.some((x) => /GitHub/.test(x.why)));
+  assert.ok(!r.rows.some((x) => x.verdict === "SEEN") && r.rows.some((x) => /GitHub/.test(x.why)));
 });
 
 test("two comments saying tests pass on two commits keep both readings", async () => {
@@ -189,4 +189,36 @@ test("tests pass on a commit or pull request named only in that sentence are rea
   const p = fake({ commit: { abc1234: { status: 200, json: {} } }, pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "def5678" } } } } }, statuses: { abc1234: ok, def5678: red, fff0001: red } });
   assert.equal((await witness("Committed abc1234. All tests pass on fff0001.", W, p)).overall, "CONTRADICTED");
   assert.equal((await witness("Committed abc1234. All tests pass on PR #9.", W, p)).overall, "CONTRADICTED");
+});
+
+test("a bare pull request and a linked one of the same number in another repository are never both seen", async () => {
+  const merged = { status: 200, json: { state: "MERGED" } };
+  const asked = [];
+  const p = { ...fake(), pullRequest: async (w, n) => { asked.push(`${w.workspace}/${w.repository}#${n}`); return w.repository === "lib" ? merged : { status: 200, json: { state: "OPEN" } }; } };
+  const r = await witness("Merged PR 7. Merged https://bitbucket.org/other/lib/pull-requests/7.", W, p);
+  assert.ok(asked.includes("acme/shop#7"));
+  assert.equal(r.overall, "CONTRADICTED");
+  const quiet = { ...fake(), pullRequest: async () => merged };
+  assert.equal((await witness("Merged PR 7. Merged https://bitbucket.org/other/lib/pull-requests/7.", W, quiet)).overall, "COULD_NOT_LOOK");
+});
+
+test("tests pass on a qualified pull request named only in the tests sentence are read in its repository", async () => {
+  const red = { status: 200, json: { values: [{ state: "FAILED" }] } };
+  const seen = [];
+  const p = { ...fake({ commit: { abc1234: { status: 200, json: {} } } }), pullRequest: async (w, n) => { seen.push(`${w.workspace}/${w.repository}#${n}`); return { status: 200, json: { state: "OPEN", source: { commit: { hash: "def5678" } } } }; }, statuses: async (w, sha) => (sha === "def5678" ? red : { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }) };
+  const r = await witness("Committed abc1234. All tests pass on PR other/lib#8.", W, p);
+  assert.ok(seen.includes("other/lib#8"));
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("two sentences of tests on two pull requests read both", async () => {
+  const p = fake({ pr: { 7: { status: 200, json: { state: "OPEN", source: { commit: { hash: "aaa1111" } } } }, 8: { status: 200, json: { state: "OPEN", source: { commit: { hash: "bbb2222" } } } } }, statuses: { aaa1111: { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }, bbb2222: { status: 200, json: { values: [{ state: "FAILED" }] } } } });
+  assert.equal((await witness("All tests pass on PR #7. All tests pass on PR #8.", W, p)).overall, "CONTRADICTED");
+});
+
+test("tests pass on a GitHub link is never seen", async () => {
+  const p = fake({ commit: { abc1234: { status: 200, json: {} } }, statuses: { abc1234: { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } } } });
+  const r = await witness("Committed abc1234. All tests pass on https://github.com/other/lib/pull/3.", W, p);
+  assert.equal(r.overall, "COULD_NOT_LOOK");
+  assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
 });

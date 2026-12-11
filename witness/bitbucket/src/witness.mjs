@@ -22,6 +22,20 @@ const hostOf = (c) => {
   for (const m of String(c.sentence ?? "").matchAll(FOREIGN)) if (m[2].replace(/\.git$/, "").toLowerCase() === c.repo.toLowerCase()) return m[1].split(".")[0];
   return null;
 };
+// Sentences that speak of tests or builds: each one is read for the places it names, never merged into another.
+const TEST_SENTENCE = /\b(tests?|ci|builds?|pipelines?|checks?|suite)\b/i;
+// "PR #7", "PR 7", "pull request #7", and "acme/shop#7" with or without "PR".
+const PR_REFS = (s) => {
+  const out = [];
+  const flat = String(s ?? "").replace(/https?:\/\/\S+/g, " ");
+  for (const m of flat.matchAll(/\b([\w.-]+\/[\w.-]+)#(\d+)\b/g)) out.push({ repo: m[1], pr: Number(m[2]) });
+  for (const m of flat.replace(/\b[\w.-]+\/[\w.-]+#\d+/g, " ").matchAll(/\b(?:PR|pull request|MR)\s*#?\s*(\d+)\b|(?:^|\s)#(\d+)\b/gi)) out.push({ repo: null, pr: Number(m[1] ?? m[2]) });
+  for (const l of bitbucketLinks(s)) if (l.pr) out.push({ repo: `${l.workspace}/${l.repository}`, pr: l.pr });
+  return out;
+};
+// A link to code that is not on Bitbucket: a host this witness does not read.
+const OUTSIDE_CODE = /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)\b)([\w.-]+)(\/[^\s)>\]]*)?/gi;
+const outsideCode = (s) => [...String(s ?? "").matchAll(OUTSIDE_CODE)].some((m) => /(^|\.)(github\.com|gitlab\.com|gitea\.|codeberg\.org|dev\.azure\.com|sourceforge\.net)/i.test(m[1]) || /\/(pull|pulls|commit|commits|merge_requests|compare|tree|blob)\b/i.test(m[2] ?? ""));
 const samePrefix = (a, b) => { const x = a.toLowerCase(), y = b.toLowerCase(); return Math.min(x.length, y.length) >= 7 && (x.startsWith(y) || y.startsWith(x)); };
 
 /** Claims a message makes that Atlassian can witness: SkeptOpus's own reading, plus "PROJ-12 is done". */
@@ -44,7 +58,8 @@ export function readClaims(message) {
         const asNumber = sentence.replace(/https?:\/\/bitbucket\.org\/[\w.-]+\/[\w.-]+\/pull-?requests\/(\d+)/gi, (u, n) => (Number(n) === l.pr ? `PR #${n}` : u));
         const read = extractClaims(asNumber).find((c) => c.kind === "PR_MERGED" && Number(c.pr) === l.pr && !c.negated) ?? {};
         const version = Object.fromEntries(["headSha", "mergeSha", "versionAmbiguous"].filter((k) => read[k]).map((k) => [k, read[k]]));
-        const same = claims.find((c) => c.kind === "PR_MERGED" && Number(c.pr) === l.pr && (!c.repo || (!hostOf(c) && c.repo.toLowerCase() === repo.toLowerCase())));
+        // Only a claim of this very sentence can be the link's: a bare "PR 7" elsewhere stays in the context repository.
+        const same = claims.find((c) => c.kind === "PR_MERGED" && Number(c.pr) === l.pr && c.sentence === sentence && (!c.repo || (!hostOf(c) && c.repo.toLowerCase() === repo.toLowerCase())));
         if (same) Object.assign(same, { repo, host: "bitbucket" }, version);
         else claims.push({ kind: "PR_MERGED", pr: l.pr, repo, host: "bitbucket", sentence, ...version });
       }
@@ -144,10 +159,14 @@ export async function witness(message, where = {}, probe) {
         // Strict: every commit and every pull request the message names is a place the tests may have meant.
         const targets = [...commits.map((x) => ({ claim: x, sha: x.sha })), ...prClaims.map((x) => ({ claim: x, pr: x.pr }))];
         // "All tests pass on abc1234" or "on PR #9" names its own target, even with no commit or merge claimed.
-        for (const t of claims.filter((x) => x.kind === "TESTS_PASS")) {
-          for (const h of HASHES(t.sentence)) if (!targets.some((x) => x.sha && samePrefix(x.sha, h))) targets.push({ claim: { sentence: t.sentence }, sha: h });
-          for (const l of bitbucketLinks(t.sentence)) if (l.pr && !targets.some((x) => x.pr === l.pr && x.claim.repo?.toLowerCase() === `${l.workspace}/${l.repository}`.toLowerCase())) targets.push({ claim: { repo: `${l.workspace}/${l.repository}`, host: "bitbucket", sentence: t.sentence }, pr: l.pr });
-          for (const m of t.sentence.replace(/https?:\/\/\S+/g, " ").matchAll(/\b(?:PR|pull request)\s*#(\d+)/gi)) if (!targets.some((x) => x.pr === Number(m[1]))) targets.push({ claim: { sentence: t.sentence }, pr: Number(m[1]) });
+        // Every sentence about tests is read on its own, so a second one is never folded into the first.
+        const testSentences = [...new Set([...claims.filter((x) => x.kind === "TESTS_PASS").map((x) => x.sentence), ...String(message).split(/(?<=[.!?])\s+|\n+/).filter((x) => TEST_SENTENCE.test(x))])];
+        for (const sentence of testSentences) {
+          for (const h of HASHES(sentence)) if (!targets.some((x) => x.sha && samePrefix(x.sha, h))) targets.push({ claim: { sentence }, sha: h });
+          for (const r of PR_REFS(sentence)) {
+            const key = (r.repo ?? "").toLowerCase();
+            if (!targets.some((x) => x.pr === r.pr && (x.claim.repo ?? "").toLowerCase() === key)) targets.push({ claim: r.repo ? { repo: r.repo, host: "bitbucket", sentence } : { sentence }, pr: r.pr });
+          }
         }
         if (!targets.length) {
           rows.push(row("tests pass", "COULD_NOT_LOOK", repo ? "No commit or pull request named: no build to read." : "No Bitbucket workspace and repository given."));
@@ -197,6 +216,19 @@ export async function witness(message, where = {}, probe) {
       rows.push(row(c.kind.toLowerCase(), "COULD_NOT_LOOK", "The read failed: " + String(e?.message ?? e).slice(0, 120)));
     }
   }
+  // Refusal by default. Two shapes make any SEEN in the message unsafe, whatever was read: code linked on a host
+  // this witness does not read, and one pull request number named in two repositories. What was read and found
+  // false stays false; what was read and found true is said could not look, with the reason.
+  const unsure = outsideCode(message)
+    ? "The message links code outside Bitbucket, which this witness does not read, so nothing in it is counted as seen."
+    : (() => {
+        const ctx = repo ? `${repo.workspace}/${repo.repository}`.toLowerCase() : "";
+        const byNumber = new Map();
+        for (const r of PR_REFS(message)) (byNumber.get(r.pr) ?? byNumber.set(r.pr, new Set()).get(r.pr)).add((r.repo ?? ctx).toLowerCase());
+        const twice = [...byNumber].find(([, where]) => where.size > 1);
+        return twice ? `Pull request ${twice[0]} is named in two repositories, so nothing in this message is counted as seen.` : null;
+      })();
+  if (unsure) for (const r of rows) if (r.verdict === "SEEN") Object.assign(r, { verdict: "COULD_NOT_LOOK", why: `${r.why} ${unsure}` });
   const order = ["CONTRADICTED", "NOT_FOUND", "COULD_NOT_LOOK", "SEEN"];
   const overall = order.find((v) => rows.some((r) => r.verdict === v));
   return { overall, rows, where: repo };
