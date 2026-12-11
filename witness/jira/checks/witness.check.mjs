@@ -271,3 +271,9 @@ test("a pull request whose source is its own repository is not a fork", async ()
   const r = await witness("All tests pass on PR #9.", W, p);
   assert.equal(seen.length, 1); assert.ok(r.rows.some((x) => x.verdict === "SEEN"));
 });
+
+test("tests on a pull request whose source repository is not shown are never seen green", async () => {
+  const p = { ...fake({ pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "abc1234def" } } } } } }), statuses: async () => ({ status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }) };
+  const r = await witness("All tests pass on PR #9.", W, p);
+  assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
+});

@@ -10,12 +10,13 @@ export async function mergeGate(pr, where, probe) {
   const head = pr.source?.commit?.hash;
   // A pull request from a fork is built in the fork: its head is named there, so its builds are read there.
   const from = pr.source?.repository?.full_name;
-  const fork = Boolean(from) && isFork(pr.source?.repository, pr.destination?.repository, where);
-  const headRef = fork ? `https://bitbucket.org/${from}/commits/${head}` : head;
+  // Undecidable counts as a fork: green is then never taken as seen.
+  const fork = isFork(pr.source?.repository, pr.destination?.repository, where) !== false;
+  const headRef = fork && from ? `https://bitbucket.org/${from}/commits/${head}` : head;
   const body = head && /\b(tests?|ci|build|pipeline|checks?)\b/i.test(text) ? `${text}\nCommitted ${headRef}.` : text;
   const r = await witness(body, where, probe);
   // Anyone who owns a fork can post a green status on it: green there is never taken as seen.
-  const rows = r.rows.map((x) => (fork && x.verdict === "SEEN" && /^tests pass/.test(x.claim) ? { ...x, verdict: "COULD_NOT_LOOK", why: `Every build is green, but in the fork ${from}, whose owner reports its own builds.` } : x)).filter((x) => !new RegExp(`^PR #${pr.id} merged$`).test(x.claim) && !(head && (x.claim === `committed ${head}` || x.claim.startsWith(`committed ${head} to `))));
+  const rows = r.rows.map((x) => (fork && x.verdict === "SEEN" && /^tests pass/.test(x.claim) ? { ...x, verdict: "COULD_NOT_LOOK", why: `Every build is green, but the pull request comes from ${from ? `the fork ${from}` : "a repository this witness cannot identify"}, whose owner reports its own builds.` } : x)).filter((x) => !new RegExp(`^PR #${pr.id} merged$`).test(x.claim) && !(head && (x.claim === `committed ${head}` || x.claim.startsWith(`committed ${head} to `))));
   const bad = rows.filter((x) => x.verdict === "CONTRADICTED" || x.verdict === "NOT_FOUND");
   const unknown = rows.filter((x) => x.verdict === "COULD_NOT_LOOK");
   const line = (x) => `${x.claim}: ${x.why}`;
