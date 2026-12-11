@@ -3,7 +3,9 @@
 import { extractClaims } from "./claims.mjs";
 import { bitbucketLinks, whereFrom } from "./links.mjs";
 
-const ISSUE_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b/;
+const ISSUE_KEYS = /\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b/g;
+// A commit hash as an agent writes one: hex, with at least one digit and one letter.
+const HASHES = (s) => [...String(s ?? "").replace(/https?:\/\/\S+/g, " ").matchAll(/\b[0-9a-f]{7,40}\b/gi)].map((m) => m[0]).filter((h) => /\d/.test(h) && /[a-f]/i.test(h));
 const DONE_WORD = /\b(done|closed|resolved|termin[ée]e?|ferm[ée]e?|r[ée]solue?)\b/i;
 const NEGATED = /\b(not|pas|never|jamais|no|yet|will|va|vais|going to|should|would|could)\b/i;
 const GREEN_CI = /\b(ci|build|pipeline|checks?)\b[^.\n]{0,20}\b(green|passe?s?|passing|passed|vert|ok)\b/i;
@@ -30,15 +32,21 @@ export function readClaims(message) {
   // "Merged acme/shop#12" names its own repository: the claim keeps it, so it is never read in another one.
   for (const sentence of text.split(/(?<=[.!?])\s+(?=[A-Z])|\n+/)) {
     if (NEGATED.test(sentence)) continue;
-    const key = ISSUE_KEY.exec(sentence.replace(/https?:\/\/\S+/g, ""));
-    if (key && DONE_WORD.test(sentence)) claims.push({ kind: "ISSUE_DONE", issue: key[1], sentence });
+    // Every issue a sentence says is done is checked: "AA-1 and BB-2 are done" is two claims.
+    if (DONE_WORD.test(sentence))
+      for (const k of new Set([...sentence.replace(/https?:\/\/\S+/g, "").matchAll(ISSUE_KEYS)].map((m) => m[1])))
+        if (!claims.some((c) => c.kind === "ISSUE_DONE" && c.issue === k)) claims.push({ kind: "ISSUE_DONE", issue: k, sentence });
     for (const l of bitbucketLinks(sentence)) {
       // A link names its own repository: the claim keeps it, so it is never read in another one.
       const repo = `${l.workspace}/${l.repository}`;
       if (l.pr && /\bmerged?\b|fusionn/i.test(sentence)) {
+        // A version said with a linked merge ("at head abc1234") is read the way SkeptOpus reads it after "PR #N".
+        const asNumber = sentence.replace(/https?:\/\/bitbucket\.org\/[\w.-]+\/[\w.-]+\/pull-?requests\/(\d+)/gi, (u, n) => (Number(n) === l.pr ? `PR #${n}` : u));
+        const read = extractClaims(asNumber).find((c) => c.kind === "PR_MERGED" && Number(c.pr) === l.pr && !c.negated) ?? {};
+        const version = Object.fromEntries(["headSha", "mergeSha", "versionAmbiguous"].filter((k) => read[k]).map((k) => [k, read[k]]));
         const same = claims.find((c) => c.kind === "PR_MERGED" && Number(c.pr) === l.pr && (!c.repo || (!hostOf(c) && c.repo.toLowerCase() === repo.toLowerCase())));
-        if (same) { same.repo = repo; same.host = "bitbucket"; }
-        else claims.push({ kind: "PR_MERGED", pr: l.pr, repo, host: "bitbucket", sentence });
+        if (same) Object.assign(same, { repo, host: "bitbucket" }, version);
+        else claims.push({ kind: "PR_MERGED", pr: l.pr, repo, host: "bitbucket", sentence, ...version });
       }
       if (l.sha) {
         // Two repositories may hold the same commit: a commit is one claim per repository, never one per hash.
@@ -48,9 +56,13 @@ export function readClaims(message) {
       }
     }
     // A commit linked on GitHub or GitLab belongs to that repository there, never to the Bitbucket one in context.
+    // The same commit linked on two hosts is two claims: the one this witness cannot read stays could not look.
     for (const m of sentence.matchAll(FOREIGN_COMMIT)) {
+      const repo = m[2].replace(/\.git$/, "");
+      if (claims.some((x) => x.kind === "COMMITTED" && x.sha && samePrefix(x.sha, m[3]) && x.host !== "bitbucket" && x.repo?.toLowerCase() === repo.toLowerCase())) continue;
       const c = claims.find((x) => x.kind === "COMMITTED" && x.sha && !x.repo && samePrefix(x.sha, m[3]));
-      if (c) c.repo = m[2].replace(/\.git$/, "");
+      if (c) c.repo = repo;
+      else claims.push({ kind: "COMMITTED", sha: m[3], repo, sentence });
     }
     if (GREEN_CI.test(sentence) && !has("TESTS_PASS")) claims.push({ kind: "TESTS_PASS", sentence });
     if (DEPLOYED.test(sentence) && !has("DEPLOYED")) claims.push({ kind: "DEPLOYED", sentence });
@@ -97,7 +109,10 @@ export async function witness(message, where = {}, probe) {
         else if (got.json?.state === "MERGED") rows.push(row(name, "SEEN", "Bitbucket says MERGED.", { state: "MERGED" }));
         else rows.push(row(name, "CONTRADICTED", `Bitbucket says ${got.json?.state ?? "unknown"}.`, { state: got.json?.state ?? null }));
         // A version said with the merge is its own assertion: checked against what Bitbucket recorded, never assumed.
-        if (c.versionAmbiguous) rows.push(row(`${name}: version`, "COULD_NOT_LOOK", "The commit named with this merge could not be tied to one pull request."));
+        // Any other hash in the sentence is a version this witness could not tie to the merge: said, not assumed.
+        const tied = new Set([c.headSha, c.mergeSha, ...claims.filter((x) => x.sha).map((x) => x.sha)].filter(Boolean).map((h) => h.toLowerCase()));
+        const loose = HASHES(c.sentence).filter((h) => ![...tied].some((t) => samePrefix(t, h)));
+        if (c.versionAmbiguous || loose.length) rows.push(row(`${name}: version`, "COULD_NOT_LOOK", "The commit named with this merge could not be tied to one pull request."));
         for (const [said, field, label] of [[c.mergeSha, got.json?.merge_commit?.hash, "merge commit"], [c.headSha, got.json?.source?.commit?.hash, "head commit"]]) {
           if (!said) continue;
           const claim = `${name}: ${label} ${said}`;
@@ -126,13 +141,21 @@ export async function witness(message, where = {}, probe) {
         // else on the source commit of every pull request it names. All of them must be green to say SEEN.
         if (testsRead) continue;
         testsRead = true;
-        const targets = commits.length ? commits.map((x) => ({ claim: x, sha: x.sha })) : prClaims.map((x) => ({ claim: x, pr: x.pr }));
+        // Strict: every commit and every pull request the message names is a place the tests may have meant.
+        const targets = [...commits.map((x) => ({ claim: x, sha: x.sha })), ...prClaims.map((x) => ({ claim: x, pr: x.pr }))];
+        // "All tests pass on abc1234" or "on PR #9" names its own target, even with no commit or merge claimed.
+        for (const t of claims.filter((x) => x.kind === "TESTS_PASS")) {
+          for (const h of HASHES(t.sentence)) if (!targets.some((x) => x.sha && samePrefix(x.sha, h))) targets.push({ claim: { sentence: t.sentence }, sha: h });
+          for (const l of bitbucketLinks(t.sentence)) if (l.pr && !targets.some((x) => x.pr === l.pr && x.claim.repo?.toLowerCase() === `${l.workspace}/${l.repository}`.toLowerCase())) targets.push({ claim: { repo: `${l.workspace}/${l.repository}`, host: "bitbucket", sentence: t.sentence }, pr: l.pr });
+          for (const m of t.sentence.replace(/https?:\/\/\S+/g, " ").matchAll(/\b(?:PR|pull request)\s*#(\d+)/gi)) if (!targets.some((x) => x.pr === Number(m[1]))) targets.push({ claim: { sentence: t.sentence }, pr: Number(m[1]) });
+        }
         if (!targets.length) {
           rows.push(row("tests pass", "COULD_NOT_LOOK", repo ? "No commit or pull request named: no build to read." : "No Bitbucket workspace and repository given."));
           continue;
         }
+        const readAt = new Set();
         for (const t of targets) {
-          const { at, own, why } = placeOf(t.claim, repo);
+          const { at, why } = placeOf(t.claim, repo);
           const name = targets.length === 1 ? "tests pass" : `tests pass on ${t.sha ?? `PR ${t.claim.repo ? t.claim.repo : ""}#${t.pr}`}` + (t.sha && t.claim.repo ? ` in ${t.claim.repo}` : "");
           if (!at) { rows.push(row(name, "COULD_NOT_LOOK", why)); continue; }
           let target = t.sha;
@@ -140,6 +163,9 @@ export async function witness(message, where = {}, probe) {
             target = (await prState(probe, at, t.pr)).json?.source?.commit?.hash;
             if (!target) { rows.push(row(name, "COULD_NOT_LOOK", `PR #${t.pr} does not expose its source commit (fork or deleted branch): no build to read.`)); continue; }
           }
+          const key = `${at.workspace}/${at.repository}@${target}`.toLowerCase();
+          if (readAt.has(key)) continue;
+          readAt.add(key);
           const got = await probe.statuses(at, target);
           if (got.status !== 200) { rows.push(row(name, "COULD_NOT_LOOK", `Bitbucket answered HTTP ${got.status}.`)); continue; }
           const states = (got.json?.values ?? []).map((s) => s.state);

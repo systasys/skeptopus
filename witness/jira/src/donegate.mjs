@@ -37,7 +37,8 @@ export async function doneGate(issue, texts, probe, where = {}) {
       const ctx = where.workspace && where.repository ? `${where.workspace}/${where.repository}` : null;
       const id = m ? (m[1] ?? ctx) : null;
       if (id && seen.has([...seen].find((s) => s.toLowerCase() === `${id}#${m[2]}`.toLowerCase()))) continue;
-      if (!rows.some((y) => y.claim === x.claim)) rows.push(x);
+      // The same words in two comments may point at two commits: a row is dropped only when it says the very same.
+      if (!rows.some((y) => y.claim === x.claim && y.verdict === x.verdict && y.evidence?.commit === x.evidence?.commit)) rows.push(x);
     }
   }
   if (!rows.length) rows.push(row(`${issue} done`, "COULD_NOT_LOOK", "Moved to Done with nothing checkable: no pull request, commit or build is linked from the issue."));

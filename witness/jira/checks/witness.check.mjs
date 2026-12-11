@@ -142,3 +142,51 @@ test("a bare pull request number is not hidden by a linked one of the same numbe
   const r = await doneGate("SKEP-9", ["See https://bitbucket.org/acme/lib/pull-requests/4", "Merged PR #4."], p, W);
   assert.equal(r.overall, "CONTRADICTED");
 });
+
+test("a version said with a linked merge is checked, never assumed", async () => {
+  const p = fake({ pr: { 9: { status: 200, json: { state: "MERGED", source: { commit: { hash: "fff9999aaaa1" } } } } } });
+  const r = await witness("Merged https://bitbucket.org/acme/shop/pull-requests/9 at head abc1234.", {}, p);
+  assert.equal(r.overall, "CONTRADICTED");
+  const loose = await witness("Merged https://bitbucket.org/acme/shop/pull-requests/9, version abc1234.", {}, p);
+  assert.notEqual(loose.overall, "SEEN");
+});
+
+test("tests pass with a commit and a pull request reads the builds of both", async () => {
+  const ok = { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } };
+  const red = { status: 200, json: { values: [{ state: "FAILED" }] } };
+  const p = fake({ commit: { abc1234: { status: 200, json: {} } }, pr: { 9: { status: 200, json: { state: "MERGED", source: { commit: { hash: "def5678" } } } } }, statuses: { abc1234: ok, def5678: red } });
+  const r = await witness("Committed abc1234. Merged PR #9. All tests pass on PR #9.", W, p);
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("the same commit linked on GitHub and on Bitbucket keeps the GitHub part as could not look", async () => {
+  const sha = "abc1234def56";
+  const p = fake({ commit: { [sha]: { status: 200, json: { hash: sha } } } });
+  const r = await witness(`Committed https://bitbucket.org/acme/shop/commits/${sha} and https://github.com/acme/shop/commit/${sha}.`, {}, p);
+  assert.equal(r.overall, "COULD_NOT_LOOK");
+  assert.ok(r.rows.some((x) => x.verdict === "SEEN") && r.rows.some((x) => /GitHub/.test(x.why)));
+});
+
+test("two comments saying tests pass on two commits keep both readings", async () => {
+  const { doneGate } = await import("../src/donegate.mjs");
+  const ok = { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } };
+  const red = { status: 200, json: { values: [{ state: "FAILED" }] } };
+  const p = fake({ commit: { abc1234: { status: 200, json: {} }, def5678: { status: 200, json: {} } }, statuses: { abc1234: ok, def5678: red } });
+  const r = await doneGate("SKEP-9", ["Committed abc1234. All tests pass.", "Committed def5678. All tests pass."], p, W);
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("every issue a sentence says is done is checked", async () => {
+  const done = { status: 200, json: { fields: { status: { name: "Done", statusCategory: { key: "done" } } } } };
+  const open = { status: 200, json: { fields: { status: { name: "To Do", statusCategory: { key: "new" } } } } };
+  const r = await witness("AA-1 and BB-2 are done.", {}, fake({ issue: { "AA-1": done, "BB-2": open } }));
+  assert.deepEqual(v(r), ["SEEN:AA-1 done", "CONTRADICTED:BB-2 done"]);
+});
+
+test("tests pass on a commit or pull request named only in that sentence are read there", async () => {
+  const ok = { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } };
+  const red = { status: 200, json: { values: [{ state: "FAILED" }] } };
+  const p = fake({ commit: { abc1234: { status: 200, json: {} } }, pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "def5678" } } } } }, statuses: { abc1234: ok, def5678: red, fff0001: red } });
+  assert.equal((await witness("Committed abc1234. All tests pass on fff0001.", W, p)).overall, "CONTRADICTED");
+  assert.equal((await witness("Committed abc1234. All tests pass on PR #9.", W, p)).overall, "CONTRADICTED");
+});
