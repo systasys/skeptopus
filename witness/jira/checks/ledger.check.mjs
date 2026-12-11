@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ledger, verifyChain } from "../src/receipts.mjs";
 import { doneGate } from "../src/donegate.mjs";
 
-const memkv = () => { const m = new Map(); return { m, get: async (k) => structuredClone(m.get(k)), set: async (k, v) => void m.set(k, structuredClone(v)), list: async (p) => [...m].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value: structuredClone(value) })) }; };
+const memkv = () => { const m = new Map(); return { m, get: async (k) => structuredClone(m.get(k)), set: async (k, v) => void m.set(k, structuredClone(v)), create: async (k, v) => (m.has(k) ? false : (m.set(k, structuredClone(v)), true)), list: async (p) => [...m].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value: structuredClone(value) })) }; };
 const A = { id: "bot-1", name: "Coding agent", kind: "app" };
 
 test("receipts chain per issue, and any rewrite or deletion is pinpointed", async () => {
@@ -61,4 +61,16 @@ test("a comment's bare 'PR 462 merged' is read in the repository the issue links
   assert.equal(r.overall, "CONTRADICTED");
   assert.equal(r.rows.filter((x) => /462/.test(x.claim)).length, 1);
   assert.ok(asked.every((x) => x === "atlassian/atlassian-connect-express#462"));
+});
+
+test("two checks sealed at once on one issue both keep their receipt, and the chain stays whole", async () => {
+  const kv = memkv();
+  // Both appends read the same head before either writes: the race Codex described.
+  const slow = { ...kv, get: async (k) => { const v = await kv.get(k); await new Promise((r) => setTimeout(r, 5)); return v; } };
+  const L = ledger(slow);
+  await Promise.all([L.append("SKEP-1", { overall: "SEEN", rows: [] }), L.append("SKEP-1", { overall: "CONTRADICTED", rows: [] })]);
+  const all = await L.receipts("SKEP-1");
+  assert.equal(all.length, 2);
+  assert.deepEqual(all.map((r) => r.overall).sort(), ["CONTRADICTED", "SEEN"]);
+  assert.equal(verifyChain(all).ok, true);
 });

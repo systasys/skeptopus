@@ -243,3 +243,17 @@ test("when an issue moves to done, a refusal in one comment is never erased by a
   const r = await doneGate("SKEP-9", ["Merged https://bitbucket.org/acme/shop/pull-requests/4, see https://github.com/acme/shop/pull/4."], p, W);
   assert.notEqual(r.overall, "SEEN");
 });
+
+test("tests said to pass on a link to an unknown host are never seen", async () => {
+  const p = fake({ commit: { abc1234: { status: 200, json: {} } }, statuses: { abc1234: { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } } } });
+  const r = await witness("Committed abc1234. All tests pass on https://review.example.org/c/project/+/123.", W, p);
+  assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
+});
+
+test("tests on a pull request from a fork are read in the fork, never in the destination", async () => {
+  const seen = [];
+  const p = { ...fake({ pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "abc1234def" }, repository: { full_name: "someone/shop-fork" } } } } } }), statuses: async (w, sha) => { seen.push(`${w.workspace}/${w.repository}@${sha}`); return w.repository === "shop-fork" ? { status: 200, json: { values: [{ state: "FAILED" }] } } : { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }; } };
+  const r = await witness("All tests pass on PR #9.", W, p);
+  assert.deepEqual(seen, ["someone/shop-fork@abc1234def"]);
+  assert.equal(r.overall, "CONTRADICTED");
+});

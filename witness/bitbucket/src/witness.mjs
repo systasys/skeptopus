@@ -180,14 +180,22 @@ export async function witness(message, where = {}, probe) {
           const name = targets.length === 1 ? "tests pass" : `tests pass on ${t.sha ?? `PR ${t.claim.repo ? t.claim.repo : ""}#${t.pr}`}` + (t.sha && t.claim.repo ? ` in ${t.claim.repo}` : "");
           if (!at) { rows.push(row(name, "COULD_NOT_LOOK", why)); continue; }
           let target = t.sha;
+          let buildsAt = at;
           if (!target) {
-            target = (await prState(probe, at, t.pr)).json?.source?.commit?.hash;
+            const src = (await prState(probe, at, t.pr)).json?.source;
+            target = src?.commit?.hash;
             if (!target) { rows.push(row(name, "COULD_NOT_LOOK", `PR #${t.pr} does not expose its source commit (fork or deleted branch): no build to read.`)); continue; }
+            // A pull request from a fork is built in the fork: its builds are read there, never in the destination.
+            const from = src?.repository?.full_name;
+            if (from && from.toLowerCase() !== `${at.workspace}/${at.repository}`.toLowerCase()) {
+              buildsAt = repoOf(from);
+              if (!buildsAt) { rows.push(row(name, "COULD_NOT_LOOK", `PR #${t.pr} comes from "${from}", which this witness cannot read.`)); continue; }
+            }
           }
-          const key = `${at.workspace}/${at.repository}@${target}`.toLowerCase();
+          const key = `${buildsAt.workspace}/${buildsAt.repository}@${target}`.toLowerCase();
           if (readAt.has(key)) continue;
           readAt.add(key);
-          const got = await probe.statuses(at, target);
+          const got = await probe.statuses(buildsAt, target);
           if (got.status !== 200) { rows.push(row(name, "COULD_NOT_LOOK", `Bitbucket answered HTTP ${got.status}.`)); continue; }
           const states = (got.json?.values ?? []).map((s) => s.state);
           const failed = states.some((s) => s === "FAILED" || s === "STOPPED");
@@ -221,8 +229,10 @@ export async function witness(message, where = {}, probe) {
   // Refusal by default. Two shapes make any SEEN in the message unsafe, whatever was read: code linked on a host
   // this witness does not read, and one pull request number named in two repositories. What was read and found
   // false stays false; what was read and found true is said could not look, with the reason.
-  const unsure = outsideCode(message)
-    ? "The message links code outside Bitbucket, which this witness does not read, so nothing in it is counted as seen."
+  // A sentence about tests that links anything off Bitbucket (a Gerrit change, a CI page) points at builds not read here.
+  const offsiteTests = String(message).split(/(?<=[.!?])\s+|\n+/).some((x) => TEST_SENTENCE.test(x) && /https?:\/\/(?!(?:[\w-]+\.)*(?:bitbucket\.org|atlassian\.net)\b)/i.test(x));
+  const unsure = outsideCode(message) || offsiteTests
+    ? "The message links code or builds outside Bitbucket, which this witness does not read, so nothing in it is counted as seen."
     : (() => {
         const ctx = repo ? `${repo.workspace}/${repo.repository}`.toLowerCase() : "";
         const byNumber = new Map();

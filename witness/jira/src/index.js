@@ -44,6 +44,16 @@ const appProbe = { ...bitbucket, issue: async (key) => asResult(await api.asApp(
 const kv = {
   get: async (k) => (await kvs.get(k)) ?? null,
   set: (k, v) => kvs.set(k, v),
+  // Written only if the key is free. A refusal is told apart from a failure by reading the key back.
+  create: async (k, v) => {
+    try {
+      await kvs.set(k, v, { keyPolicy: "FAIL_IF_EXISTS" });
+      return true;
+    } catch (e) {
+      if ((await kvs.get(k)) != null) return false;
+      throw e;
+    }
+  },
   list: async (prefix) => {
     const out = [];
     let cursor;

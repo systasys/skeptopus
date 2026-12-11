@@ -20,3 +20,10 @@ test("no build at all: merge is not blocked, but the claim is named as not check
 test("a PR that claims nothing checkable passes quietly", async () => {
   assert.equal((await mergeGate(pr("Refactor names."), W, probe([]))).success, true);
 });
+test("a pull request from a fork has its builds read in the fork", async () => {
+  const seen = [];
+  const p = { ...probe([]), statuses: async (w) => { seen.push(`${w.workspace}/${w.repository}`); return { status: 200, json: { values: [{ state: w.repository === "r-fork" ? "FAILED" : "SUCCESSFUL" }] } }; } };
+  const r = await mergeGate({ ...pr("All tests pass."), source: { commit: { hash: "abc1234def" }, repository: { full_name: "someone/r-fork" } } }, W, p);
+  assert.deepEqual(seen, ["someone/r-fork"]);
+  assert.equal(r.success, false);
+});

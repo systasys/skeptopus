@@ -27,14 +27,25 @@ export function verifyChain(receipts) {
 
 const EMPTY = { SEEN: 0, NOT_FOUND: 0, CONTRADICTED: 0, COULD_NOT_LOOK: 0 };
 
-/** kv: { get(key), set(key, value), list(prefix) -> [{key, value}] }. */
+/** kv: { get(key), set(key, value), create(key, value) -> false if the key exists, list(prefix) -> [{key, value}] }. */
 export function ledger(kv) {
   return {
     async append(issue, fields) {
+      // Two checks on one issue can run at once (a comment and a move to Done). A receipt's place is taken only if
+      // it is free: the loser reads the chain again and seals after the winner, so no receipt is ever overwritten.
+      let prev = await kv.get(`head:${issue}`);
+      let r;
+      for (let attempt = 0; ; attempt++) {
+        r = makeReceipt(prev, { issue, ...fields });
+        if (await kv.create(`rcpt:${issue}:${pad(r.seq)}`, r)) break;
+        if (attempt >= 8) throw new Error(`Receipt ${r.seq} of ${issue} could not be sealed: the chain kept moving.`);
+        const all = (await kv.list(`rcpt:${issue}:`)).sort((a, b) => (a.key < b.key ? -1 : 1));
+        const last = all.at(-1)?.value;
+        prev = last ? { seq: last.seq, hash: last.hash } : null;
+      }
+      // The head is only a hint for the next append: the receipts themselves are the chain.
       const head = await kv.get(`head:${issue}`);
-      const r = makeReceipt(head, { issue, ...fields });
-      await kv.set(`rcpt:${issue}:${pad(r.seq)}`, r);
-      await kv.set(`head:${issue}`, { seq: r.seq, hash: r.hash });
+      if (!head || head.seq < r.seq) await kv.set(`head:${issue}`, { seq: r.seq, hash: r.hash });
       if (fields.author?.id) {
         const key = `author:${fields.author.id}`;
         const s = (await kv.get(key)) ?? { name: fields.author.name, kind: fields.author.kind ?? "user", claims: 0, checks: 0, ...EMPTY };
