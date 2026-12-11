@@ -95,3 +95,50 @@ test("a build list cut short is never all green", async () => {
   const p = fake({ commit: { ee89a26: { status: 200, json: {} } }, statuses: { ee89a26: { status: 200, json: { values: [{ state: "SUCCESSFUL" }], next: "https://api.bitbucket.org/2.0/x?page=2" } } } });
   assert.deepEqual(v(await witness("Committed ee89a26. All tests pass.", W, p)), ["SEEN:committed ee89a26", "COULD_NOT_LOOK:tests pass"]);
 });
+
+test("tests pass on a commit linked in another repository are read in that repository", async () => {
+  const sha = "abc1234def56";
+  const seen = [];
+  const p = {
+    ...fake({ commit: { [sha]: { status: 200, json: { hash: sha } } } }),
+    statuses: async (w, s) => { seen.push(`${w.workspace}/${w.repository}@${s}`); return w.repository === "lib" ? { status: 200, json: { values: [{ state: "FAILED" }] } } : { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }; },
+  };
+  const r = await witness(`Committed https://bitbucket.org/acme/lib/commits/${sha}. All tests pass.`, W, p);
+  assert.deepEqual(seen, [`acme/lib@${sha}`]);
+  assert.equal(r.overall, "CONTRADICTED");
+});
+
+test("the same commit linked in two repositories is read in both", async () => {
+  const sha = "abc1234def56";
+  const p = { ...fake(), commit: async (w) => (w.repository === "shop" ? { status: 200, json: { hash: sha } } : { status: 404, json: null }) };
+  const r = await witness(`Committed https://bitbucket.org/acme/shop/commits/${sha} and https://bitbucket.org/acme/ghost/commits/${sha}.`, {}, p);
+  assert.equal(r.overall, "NOT_FOUND");
+  assert.equal(r.rows.filter((x) => x.claim.startsWith("committed")).length, 2);
+});
+
+test("a GitHub link is never read on Bitbucket", async () => {
+  let asked = false;
+  const p = { ...fake(), pullRequest: async () => { asked = true; return { status: 200, json: { state: "MERGED" } }; }, commit: async () => { asked = true; return { status: 200, json: {} }; } };
+  const r = await witness("Merged https://github.com/other/lib/pull/9.", W, p);
+  assert.equal(asked, false);
+  assert.equal(r.overall, "COULD_NOT_LOOK");
+  const c = await witness("Committed https://github.com/other/lib/commit/abc1234def5678.", W, p);
+  assert.equal(asked, false);
+  assert.ok(c.rows.every((x) => x.verdict !== "SEEN"));
+});
+
+test("tests pass said with two commits reads the builds of both", async () => {
+  const ok = { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } };
+  const red = { status: 200, json: { values: [{ state: "FAILED" }] } };
+  const p = fake({ commit: { abc1234: { status: 200, json: {} }, def5678: { status: 200, json: {} } }, statuses: { abc1234: ok, def5678: red } });
+  const r = await witness("Committed abc1234. All tests pass. Committed def5678. All tests pass.", W, p);
+  assert.equal(r.overall, "CONTRADICTED");
+  assert.deepEqual(r.rows.filter((x) => x.claim.startsWith("tests pass")).map((x) => x.verdict), ["SEEN", "CONTRADICTED"]);
+});
+
+test("a bare pull request number is not hidden by a linked one of the same number in another repository", async () => {
+  const { doneGate } = await import("../src/donegate.mjs");
+  const p = { ...fake(), pullRequest: async (w, n) => (w.repository === "lib" ? { status: 200, json: { state: "MERGED" } } : { status: 200, json: { state: "OPEN" } }) };
+  const r = await doneGate("SKEP-9", ["See https://bitbucket.org/acme/lib/pull-requests/4", "Merged PR #4."], p, W);
+  assert.equal(r.overall, "CONTRADICTED");
+});
