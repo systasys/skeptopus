@@ -99,6 +99,17 @@ async function prState(probe, where, pr) {
   return got;
 }
 
+// A pull request comes from a fork when its source repository is not its destination. Bitbucket ids are compared
+// first (a merge check names repositories by id, never by name); names are a fallback, never mixed with ids.
+export function isFork(source, destination, at) {
+  if (!source) return false;
+  if (source.uuid && destination?.uuid) return source.uuid !== destination.uuid;
+  if (source.full_name && destination?.full_name) return source.full_name.toLowerCase() !== destination.full_name.toLowerCase();
+  if (source.uuid && at && String(at.repository).startsWith("{")) return source.uuid !== at.repository;
+  if (source.full_name && at && !String(at.workspace).startsWith("{")) return source.full_name.toLowerCase() !== `${at.workspace}/${at.repository}`.toLowerCase();
+  return false;
+}
+
 export async function witness(message, where = {}, probe) {
   const all = readClaims(message);
   // A bare "done" next to checkable claims is their summary, not a claim of its own: those claims carry the verdict.
@@ -181,15 +192,18 @@ export async function witness(message, where = {}, probe) {
           if (!at) { rows.push(row(name, "COULD_NOT_LOOK", why)); continue; }
           let target = t.sha;
           let buildsAt = at;
+          let forkOf = null;
           if (!target) {
-            const src = (await prState(probe, at, t.pr)).json?.source;
+            const pr = await prState(probe, at, t.pr);
+            const src = pr.json?.source;
             target = src?.commit?.hash;
             if (!target) { rows.push(row(name, "COULD_NOT_LOOK", `PR #${t.pr} does not expose its source commit (fork or deleted branch): no build to read.`)); continue; }
             // A pull request from a fork is built in the fork: its builds are read there, never in the destination.
             const from = src?.repository?.full_name;
-            if (from && from.toLowerCase() !== `${at.workspace}/${at.repository}`.toLowerCase()) {
-              buildsAt = repoOf(from);
+            if (isFork(src?.repository, pr.json?.destination?.repository, at)) {
+              buildsAt = repoOf(from ?? "");
               if (!buildsAt) { rows.push(row(name, "COULD_NOT_LOOK", `PR #${t.pr} comes from "${from}", which this witness cannot read.`)); continue; }
+              forkOf = from;
             }
           }
           const key = `${buildsAt.workspace}/${buildsAt.repository}@${target}`.toLowerCase();
@@ -203,6 +217,8 @@ export async function witness(message, where = {}, probe) {
           if (got.json?.next && !failed) rows.push(row(name, "COULD_NOT_LOOK", "Bitbucket returned only part of the builds on this commit.", { commit: target }));
           else if (!states.length) rows.push(row(name, "COULD_NOT_LOOK", "No build reported a result for this commit.", { commit: target }));
           else if (failed) rows.push(row(name, "CONTRADICTED", "A build on this commit failed.", { commit: target, states }));
+          // Anyone who owns a fork can post a green status on it: green there is never taken as seen.
+          else if (states.every((s) => s === "SUCCESSFUL") && forkOf) rows.push(row(name, "COULD_NOT_LOOK", `Every build is green, but in the fork ${forkOf}, whose owner reports its own builds.`, { commit: target, states }));
           else if (states.every((s) => s === "SUCCESSFUL")) rows.push(row(name, "SEEN", "Every build on this commit is green. Bitbucket ran them, not the agent.", { commit: target, states }));
           else rows.push(row(name, "COULD_NOT_LOOK", "A build is still running.", { commit: target, states }));
         }

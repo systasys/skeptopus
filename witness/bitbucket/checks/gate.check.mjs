@@ -27,3 +27,14 @@ test("a pull request from a fork has its builds read in the fork", async () => {
   assert.deepEqual(seen, ["someone/r-fork"]);
   assert.equal(r.success, false);
 });
+test("green builds posted in a fork are never taken as seen", async () => {
+  const r = await mergeGate({ ...pr("All tests pass."), source: { commit: { hash: "abc1234def" }, repository: { full_name: "someone/r-fork" } } }, W, probe(["SUCCESSFUL"]));
+  assert.equal(r.success, true); assert.doesNotMatch(r.message, /1 claim\(s\) seen/); assert.match(r.message, /fork someone\/r-fork/);
+});
+test("a merge check that names repositories by id does not take its own pull request for a fork", async () => {
+  const U = { workspace: "{ws-1}", repository: "{repo-1}" };
+  const seen = [];
+  const p = { ...probe([]), statuses: async (w) => { seen.push(w.repository); return { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }; } };
+  const r = await mergeGate({ ...pr("All tests pass on abc1234def."), source: { commit: { hash: "abc1234def" }, repository: { full_name: "acme/shop", uuid: "{repo-1}" } }, destination: { repository: { full_name: "acme/shop", uuid: "{repo-1}" } } }, U, p);
+  assert.deepEqual(seen, ["{repo-1}"]); assert.match(r.message, /1 claim\(s\) seen/);
+});

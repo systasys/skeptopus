@@ -257,3 +257,17 @@ test("tests on a pull request from a fork are read in the fork, never in the des
   assert.deepEqual(seen, ["someone/shop-fork@abc1234def"]);
   assert.equal(r.overall, "CONTRADICTED");
 });
+
+test("green builds on a pull request from a fork are never taken as seen", async () => {
+  const p = { ...fake({ pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "abc1234def" }, repository: { full_name: "someone/shop-fork" } }, destination: { repository: { full_name: "acme/shop" } } } } } }), statuses: async () => ({ status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }) };
+  const r = await witness("All tests pass on PR #9.", W, p);
+  assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
+  assert.match(r.rows.find((x) => /^tests pass/.test(x.claim)).why, /fork someone\/shop-fork/);
+});
+
+test("a pull request whose source is its own repository is not a fork", async () => {
+  const seen = [];
+  const p = { ...fake({ pr: { 9: { status: 200, json: { state: "OPEN", source: { commit: { hash: "abc1234def" }, repository: { full_name: "Acme/Shop", uuid: "{r}" } }, destination: { repository: { full_name: "acme/shop", uuid: "{r}" } } } } } }), statuses: async (w) => { seen.push(`${w.workspace}/${w.repository}`); return { status: 200, json: { values: [{ state: "SUCCESSFUL" }] } }; } };
+  const r = await witness("All tests pass on PR #9.", W, p);
+  assert.equal(seen.length, 1); assert.ok(r.rows.some((x) => x.verdict === "SEEN"));
+});

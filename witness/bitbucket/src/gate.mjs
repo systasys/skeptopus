@@ -1,7 +1,7 @@
 // Merge check: before a pull request merges, what its description says is done is read against Bitbucket.
 // A claim Bitbucket contradicts blocks the merge with the reason. Unknown never blocks and never passes as seen:
 // it is named in the message, so a reviewer sees what nobody checked.
-import { witness, readClaims } from "./witness.mjs";
+import { witness, readClaims, isFork } from "./witness.mjs";
 
 export async function mergeGate(pr, where, probe) {
   const text = [pr.title ?? "", pr.description ?? ""].join("\n");
@@ -10,11 +10,12 @@ export async function mergeGate(pr, where, probe) {
   const head = pr.source?.commit?.hash;
   // A pull request from a fork is built in the fork: its head is named there, so its builds are read there.
   const from = pr.source?.repository?.full_name;
-  const fork = from && where.workspace && from.toLowerCase() !== `${where.workspace}/${where.repository}`.toLowerCase();
+  const fork = Boolean(from) && isFork(pr.source?.repository, pr.destination?.repository, where);
   const headRef = fork ? `https://bitbucket.org/${from}/commits/${head}` : head;
   const body = head && /\b(tests?|ci|build|pipeline|checks?)\b/i.test(text) ? `${text}\nCommitted ${headRef}.` : text;
   const r = await witness(body, where, probe);
-  const rows = r.rows.filter((x) => !new RegExp(`^PR #${pr.id} merged$`).test(x.claim) && !(head && (x.claim === `committed ${head}` || x.claim.startsWith(`committed ${head} to `))));
+  // Anyone who owns a fork can post a green status on it: green there is never taken as seen.
+  const rows = r.rows.map((x) => (fork && x.verdict === "SEEN" && /^tests pass/.test(x.claim) ? { ...x, verdict: "COULD_NOT_LOOK", why: `Every build is green, but in the fork ${from}, whose owner reports its own builds.` } : x)).filter((x) => !new RegExp(`^PR #${pr.id} merged$`).test(x.claim) && !(head && (x.claim === `committed ${head}` || x.claim.startsWith(`committed ${head} to `))));
   const bad = rows.filter((x) => x.verdict === "CONTRADICTED" || x.verdict === "NOT_FOUND");
   const unknown = rows.filter((x) => x.verdict === "COULD_NOT_LOOK");
   const line = (x) => `${x.claim}: ${x.why}`;
