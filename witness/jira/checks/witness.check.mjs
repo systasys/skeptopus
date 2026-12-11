@@ -222,3 +222,24 @@ test("tests pass on a GitHub link is never seen", async () => {
   assert.equal(r.overall, "COULD_NOT_LOOK");
   assert.ok(!r.rows.some((x) => x.verdict === "SEEN"));
 });
+
+test("a version said with a linked merge is compared even when the same hash was claimed as a commit", async () => {
+  const p = fake({ commit: { abc1234: { status: 200, json: { hash: "abc1234" } } }, pr: { 9: { status: 200, json: { state: "MERGED", source: { commit: { hash: "fff9999aaaa1" } }, merge_commit: { hash: "eee8888bbbb2" } } } } });
+  const r = await witness("Committed abc1234. Merged https://bitbucket.org/acme/shop/pull-requests/9, version abc1234.", W, p);
+  assert.notEqual(r.overall, "SEEN");
+});
+
+test("a commit claimed bare is not moved to a repository linked in another sentence", async () => {
+  const asked = [];
+  const p = { ...fake(), commit: async (w, sha) => { asked.push(`${w.workspace}/${w.repository}@${sha}`); return w.repository === "lib" ? { status: 200, json: { hash: sha } } : { status: 404, json: null }; } };
+  const r = await witness("Committed abc1234. See https://bitbucket.org/other/lib/commits/abc1234.", W, p);
+  assert.ok(asked.includes("acme/shop@abc1234"));
+  assert.notEqual(r.overall, "SEEN");
+});
+
+test("when an issue moves to done, a refusal in one comment is never erased by a seen linked pull request", async () => {
+  const { doneGate } = await import("../src/donegate.mjs");
+  const p = fake({ pr: { 4: { status: 200, json: { state: "MERGED" } } } });
+  const r = await doneGate("SKEP-9", ["Merged https://bitbucket.org/acme/shop/pull-requests/4, see https://github.com/acme/shop/pull/4."], p, W);
+  assert.notEqual(r.overall, "SEEN");
+});

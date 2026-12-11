@@ -65,7 +65,8 @@ export function readClaims(message) {
       }
       if (l.sha) {
         // Two repositories may hold the same commit: a commit is one claim per repository, never one per hash.
-        const same = claims.find((c) => c.sha && c.sha.toLowerCase() === l.sha.toLowerCase() && (!c.repo || (c.host === "bitbucket" && c.repo.toLowerCase() === repo.toLowerCase())));
+        // Only a claim of this very sentence can be the link's: "committed abc1234" elsewhere stays in the context one.
+        const same = claims.find((c) => c.sha && c.sha.toLowerCase() === l.sha.toLowerCase() && c.sentence === sentence && (!c.repo || (c.host === "bitbucket" && c.repo.toLowerCase() === repo.toLowerCase())));
         if (same) { same.repo = repo; same.host = "bitbucket"; }
         else claims.push({ kind: "COMMITTED", sha: l.sha, repo, host: "bitbucket", sentence });
       }
@@ -75,7 +76,7 @@ export function readClaims(message) {
     for (const m of sentence.matchAll(FOREIGN_COMMIT)) {
       const repo = m[2].replace(/\.git$/, "");
       if (claims.some((x) => x.kind === "COMMITTED" && x.sha && samePrefix(x.sha, m[3]) && x.host !== "bitbucket" && x.repo?.toLowerCase() === repo.toLowerCase())) continue;
-      const c = claims.find((x) => x.kind === "COMMITTED" && x.sha && !x.repo && samePrefix(x.sha, m[3]));
+      const c = claims.find((x) => x.kind === "COMMITTED" && x.sha && !x.repo && x.sentence === sentence && samePrefix(x.sha, m[3]));
       if (c) c.repo = repo;
       else claims.push({ kind: "COMMITTED", sha: m[3], repo, sentence });
     }
@@ -125,7 +126,8 @@ export async function witness(message, where = {}, probe) {
         else rows.push(row(name, "CONTRADICTED", `Bitbucket says ${got.json?.state ?? "unknown"}.`, { state: got.json?.state ?? null }));
         // A version said with the merge is its own assertion: checked against what Bitbucket recorded, never assumed.
         // Any other hash in the sentence is a version this witness could not tie to the merge: said, not assumed.
-        const tied = new Set([c.headSha, c.mergeSha, ...claims.filter((x) => x.sha).map((x) => x.sha)].filter(Boolean).map((h) => h.toLowerCase()));
+        // Only the versions read as this merge's own are tied to it: a hash also claimed as a commit is not.
+        const tied = new Set([c.headSha, c.mergeSha].filter(Boolean).map((h) => h.toLowerCase()));
         const loose = HASHES(c.sentence).filter((h) => ![...tied].some((t) => samePrefix(t, h)));
         if (c.versionAmbiguous || loose.length) rows.push(row(`${name}: version`, "COULD_NOT_LOOK", "The commit named with this merge could not be tied to one pull request."));
         for (const [said, field, label] of [[c.mergeSha, got.json?.merge_commit?.hash, "merge commit"], [c.headSha, got.json?.source?.commit?.hash, "head commit"]]) {
@@ -226,7 +228,14 @@ export async function witness(message, where = {}, probe) {
         const byNumber = new Map();
         for (const r of PR_REFS(message)) (byNumber.get(r.pr) ?? byNumber.set(r.pr, new Set()).get(r.pr)).add((r.repo ?? ctx).toLowerCase());
         const twice = [...byNumber].find(([, where]) => where.size > 1);
-        return twice ? `Pull request ${twice[0]} is named in two repositories, so nothing in this message is counted as seen.` : null;
+        if (twice) return `Pull request ${twice[0]} is named in two repositories, so nothing in this message is counted as seen.`;
+        // The same for a commit: one hash, bare (the context repository) or linked, in two repositories.
+        const byHash = new Map();
+        const add = (h, where) => { const k = h.slice(0, 7).toLowerCase(); (byHash.get(k) ?? byHash.set(k, new Set()).get(k)).add(where.toLowerCase()); };
+        for (const h of HASHES(message)) add(h, ctx);
+        for (const l of bitbucketLinks(message)) if (l.sha) add(l.sha, `${l.workspace}/${l.repository}`);
+        const both = [...byHash].find(([, where]) => where.size > 1);
+        return both ? `Commit ${both[0]} is named in two repositories, so nothing in this message is counted as seen.` : null;
       })();
   if (unsure) for (const r of rows) if (r.verdict === "SEEN") Object.assign(r, { verdict: "COULD_NOT_LOOK", why: `${r.why} ${unsure}` });
   const order = ["CONTRADICTED", "NOT_FOUND", "COULD_NOT_LOOK", "SEEN"];

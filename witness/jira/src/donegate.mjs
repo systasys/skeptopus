@@ -32,13 +32,13 @@ export async function doneGate(issue, texts, probe, where = {}) {
     const r = await witness(t, where, probe);
     for (const x of r.rows) {
       const m = /^PR (?:#|([\w.-]+\/[\w.-]+)#)(\d+) merged$/.exec(x.claim);
-      // Already checked as a linked PR: the very same repository#number. A bare number was read in the issue's
-      // repository, so it is that repository's pull request, not one of the same number elsewhere.
+      // The same pull request already read as a linked one: a bare number is the issue's repository's.
       const ctx = where.workspace && where.repository ? `${where.workspace}/${where.repository}` : null;
-      const id = m ? (m[1] ?? ctx) : null;
-      if (id && seen.has([...seen].find((s) => s.toLowerCase() === `${id}#${m[2]}`.toLowerCase()))) continue;
-      // The same words in two comments may point at two commits: a row is dropped only when it says the very same.
-      if (!rows.some((y) => y.claim === x.claim && y.verdict === x.verdict && y.evidence?.commit === x.evidence?.commit)) rows.push(x);
+      const id = m && (m[1] ?? ctx) ? `${m[1] ?? ctx}#${m[2]}`.toLowerCase() : null;
+      const twin = rows.findIndex((y) => (id && y.claim.toLowerCase() === `linked pr ${id} merged`) || (y.claim === x.claim && y.evidence?.commit === x.evidence?.commit));
+      // Two rows about the same thing: the more cautious one stands, never the first one met.
+      if (twin < 0) rows.push(x);
+      else if (ORDER.indexOf(x.verdict) < ORDER.indexOf(rows[twin].verdict)) rows[twin] = { ...x, claim: rows[twin].claim };
     }
   }
   if (!rows.length) rows.push(row(`${issue} done`, "COULD_NOT_LOOK", "Moved to Done with nothing checkable: no pull request, commit or build is linked from the issue."));
