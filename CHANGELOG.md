@@ -2,6 +2,13 @@
 
 The engine, its command line, its MCP server and the GitHub action. The editor extension carries the same engine and keeps its own list in `extension/CHANGELOG.md`.
 
+## 0.2.8
+
+**If you ran `skeptopus install` with 0.2.5, 0.2.6 or 0.2.7, run it again.** Those versions left two files out of the copy they install: the install said it was done, and the checks after it never ran.
+
+- **The installed copy starts.** The two missing files are there.
+- **The install looks before it says "done".** The copy is started first. If it does not start, the install says so and touches none of your tools.
+
 ## 0.2.7
 
 "Contradicted" now needs a real failure, and a pull request is checked on the repository and the version the sentence names.

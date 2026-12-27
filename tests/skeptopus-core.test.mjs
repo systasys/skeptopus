@@ -2190,3 +2190,47 @@ test("text built to slow the reader down, or to break a receipt, is read at once
   assert.ok(md.includes("a\\\\"), "a backslash is doubled, so it cannot escape the pipe that closes its cell");
   assert.ok(!md.includes("a\\|"), "no pipe is left escaped by an author's backslash");
 });
+
+// Found on 2026-12-27: from 0.2.5 to 0.2.7 the install left filtre.mjs and vivant.mjs behind. It said OK, and the hook
+// it had just written stopped on "Cannot find module". The other tests ran the engine from the source folder.
+test("the installed copy is the one that works: the very command written in the tool's settings keeps a check", () => {
+  const home = scratch("skeptopus-installed-");
+  mkdirSync(join(home, ".claude"));
+  const done = install({ home, env: {}, shortcuts: false });
+  assert.equal(done.ok, true, done.why);
+  const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
+  const command = settings.hooks.Stop.flatMap((g) => g.hooks).find((h) => /skeptopus/i.test(h.command)).command;
+  const cwd = scratch("skeptopus-work-");
+  writeFileSync(join(cwd, "a.md"), "x");
+  const ran = spawnSync(command, {
+    shell: true, encoding: "utf8", cwd,
+    input: JSON.stringify({ last_assistant_message: "I created `a.md`.", cwd, session_id: "s" }),
+    env: { ...process.env, SKEPTOPUS_HOME: join(home, ".skeptopus"), SKEPTOPUS_CONFIG: "" },
+  });
+  assert.doesNotMatch(ran.stderr, /Cannot find module/);
+  const kept = readFileSync(join(home, ".skeptopus", "historique.jsonl"), "utf8").trim().split("\n");
+  assert.equal(JSON.parse(kept[0]).rows[0].target, "a.md");
+});
+
+test("every module the engine imports is installed", () => {
+  const home = scratch("skeptopus-modules-");
+  const done = install({ home, env: {}, shortcuts: false });
+  const core = resolve(import.meta.dirname ?? "tests", "..", "core");
+  for (const file of done.copied.filter((f) => f.endsWith(".mjs")))
+    for (const [, name] of readFileSync(join(core, file), "utf8").matchAll(/^import .* from "\.\/([^"]+)";$/gm))
+      assert.ok(done.copied.includes(name), file + " needs " + name);
+});
+
+test("a copy that does not start is said, and no tool is touched", () => {
+  const home = scratch("skeptopus-broken-");
+  mkdirSync(join(home, ".claude"));
+  const source = scratch("skeptopus-source-");
+  writeFileSync(join(source, "cli.mjs"), 'import "./missing.mjs";\n');
+  const got = install({ home, env: {}, shortcuts: false, source });
+  assert.equal(got.ok, false);
+  assert.equal(got.reason, "ENGINE_DOES_NOT_START");
+  assert.match(got.why, /missing\.mjs/);
+  assert.equal(existsSync(join(home, ".claude", "settings.json")), false);
+  assert.match(tell("install", got, "en"), /does not start there\. None of your tools was touched/);
+  assert.match(tell("install", got, "fr"), /n'y démarre pas\. Aucun de vos outils/);
+});

@@ -7,7 +7,7 @@
 //   node core/cli.mjs hook        (reads the Stop hook JSON on stdin, prints a message for the human, never blocks)
 //
 // Exit codes for `check`: 0 proven or nothing claimed, 1 not proven, 2 contradicted, 3 could not check, 64 usage.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -1019,7 +1019,7 @@ export function mcpEngine(cwd = process.cwd(), { home = homeDir(), from = "start
 }
 
 // ---------- one command: install, status, uninstall ----------
-const ENGINE_FILES = ["cli.mjs", "claims.mjs", "observe.mjs", "words.mjs", "mcp.mjs", "package.json"];
+const ENGINE_FILES = ["cli.mjs", "claims.mjs", "observe.mjs", "words.mjs", "filtre.mjs", "vivant.mjs", "mcp.mjs", "package.json"];
 const ENGINE_FOLDERS = ["art", "fonts", "sounds"];
 export const VERSION = (() => {
   try {
@@ -1054,6 +1054,15 @@ export function install({ home = homedir(), env = process.env, dryRun = false, s
         copyFileSync(join(source, f), join(app, f));
       }
       report.copied.push(f.replace(/\\/g, "/"));
+    }
+  }
+  // The copy is started before any tool points at it. From 0.2.5 to 0.2.7 two of its files were left behind: the
+  // install said OK, and every check after it stopped on "Cannot find module", where nobody looks.
+  if (!dryRun) {
+    const ran = spawnSync(process.execPath, [engine, "version"], { encoding: "utf8", timeout: 20000, windowsHide: true });
+    if (ran.status !== 0 || ran.stdout.trim() !== VERSION) {
+      const why = String(ran.error?.message ?? ran.stderr ?? "").split("\n").find((l) => /error/i.test(l)) ?? "";
+      return { ...report, ok: false, reason: "ENGINE_DOES_NOT_START", why: why.trim().slice(0, 200) };
     }
   }
   // 2. The settings belong to the user: created once, never overwritten.
@@ -1162,6 +1171,7 @@ export function tell(kind, r, lang = "fr") {
   const lines = [];
   if (kind === "install") {
     if (r.reason === "ENGINE_NOT_FOUND") return fr ? "Le moteur de SkeptOpus est introuvable à côté de cette commande. Rien n'a été installé." : "SkeptOpus's engine was not found next to this command. Nothing was installed.";
+    if (r.reason === "ENGINE_DOES_NOT_START") return (fr ? `SkeptOpus a été copié dans ${r.home}, mais il n'y démarre pas. Aucun de vos outils n'a été touché.` : `SkeptOpus was copied to ${r.home}, but it does not start there. None of your tools was touched.`) + (r.why ? "\n" + r.why : "");
     lines.push(fr ? `SkeptOpus ${r.version} ${r.dryRun ? "serait installé" : "est installé"} dans ${r.home}` : `SkeptOpus ${r.version} ${r.dryRun ? "would be installed" : "is installed"} in ${r.home}`, "");
     for (const t of r.tools) {
       const name = TOOL_NAME[t.tool];
