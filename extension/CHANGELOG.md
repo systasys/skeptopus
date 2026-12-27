@@ -1,5 +1,11 @@
 # What changed
 
+## 0.2.8
+
+**If you connected your AI tools from this extension with 0.2.5, 0.2.6 or 0.2.7, connect them again.** Those versions left two files out of the copy your tools call: it said it was done, and the checks after it never ran. "Check what I copied" was not affected.
+
+- The copy is now started before any tool points at it. If it does not start, the extension says so and touches none of your tools.
+
 ## 0.2.7
 
 "Contradicted" now needs a real failure: a test command that was stopped, refused at launch or cut before giving a result is "couldn't look". A pull request named with its repository or its commit is checked on exactly those.
